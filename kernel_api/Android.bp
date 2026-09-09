@@ -181,6 +181,7 @@ cc_test_library {
         "arm64/futex_eintr_test.cc",
         "arm64/guest_cpu_views_test.cc", // Leptronator
         "arm64/mmap_bss_zero_test.cc",
+        "arm64/mmap_noreserve_test.cc",
         "arm64/seccomp_neuter_test.cc",
     ],
     header_libs: [
