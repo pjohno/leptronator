@@ -100,14 +100,22 @@ through the translator has **not** been tested.
   Android are still being tested.
 - **Vulkan:** the `libvulkan` proxy does not yet build for API 34 (its
   tables reference Vulkan 1.4 entry points) and is not shipped.
-- **OpenGL ES:** the proxies build and load, but no rendering has been
-  verified.
+- **OpenGL ES:** basic rendering is verified, but nothing beyond it. An
+  ARM64 test app checks EGL, ES 3.0 contexts, shaders, buffers, textures,
+  FBOs, window surfaces and repeated context create/destroy, all with exact
+  readback of the rendered pixels and a screenshot of the displayed output.
+  It passed on all three machines below. No games or complex GLES apps have
+  been tested.
 - **Camera:** the `libcamera2ndk` proxy uses Android 16 APIs; not shipped.
 - **NNAPI:** the proxy is not shipped where the host has no
   `libneuralnetworks.so` (as on Lepton).
 - Digitalis's `libgui` guest stub returns success without doing anything,
   so it is not shipped.
-- ARM64 `/proc/cpuinfo` is not provided yet.
+- **CPU features:** reported conservatively from one model: fp, asimd,
+  aes, pmull, sha1, sha2, crc32 and atomics, on a Cortex-A55 identity.
+  `getauxval`, `/proc/self/auxv`, `/proc/cpuinfo` and MIDR_EL1 agree.
+  FP16, dot product, RDM, LRCPC and the CPUID register interface are not
+  advertised yet.
 - No compatibility claims for games or other apps. Performance has not
   been compared with other translators.
 
