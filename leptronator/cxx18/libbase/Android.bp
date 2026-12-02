@@ -25,3 +25,29 @@ cc_library_static {
         "libleptronator_cxxabi18_static",
     ],
 }
+
+// Host (linux_glibc_x86_64) twin, for the host test suites only: the Route A
+// host test binary links libc++ 18 statically and must not mix in the
+// platform's libc++ 8-built host libbase.so. Never part of a payload.
+cc_library_static {
+    name: "libleptronator_base_cxx18_host",
+    defaults: ["libbase_defaults"],
+    host_supported: true,
+    device_supported: false,
+    compile_multilib: "64",
+    stl: "none",
+    header_libs: [
+        "libleptronator_cxx18_host_headers",
+        "libbase_headers",
+    ],
+    export_header_lib_headers: ["libbase_headers"],
+    static_libs: [
+        "libleptronator_cxx18_host_static",
+        "libleptronator_cxxabi18_host_static",
+    ],
+    target: {
+        windows: { enabled: false },
+        darwin: { enabled: false },
+        linux_bionic: { enabled: false },
+    },
+}
