@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Leptronator: /system/etc/cpuinfo.arm64.txt generated from the guest CPU
+// model at build time (see gen_cpuinfo_arm64.cc).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary_host {
+    name: "berberis_gen_cpuinfo_arm64",
+    defaults: ["berberis_defaults"],
+    srcs: ["gen_cpuinfo_arm64.cc"],
+    // Android 14 builds host binaries for both host arches by default.
+    compile_multilib: "64",
+    header_libs: ["libberberis_guest_state_arm64_headers"],
+}
+
+genrule {
+    name: "berberis_cpuinfo_arm64_txt",
+    tools: ["berberis_gen_cpuinfo_arm64"],
+    cmd: "$(location berberis_gen_cpuinfo_arm64) > $(out)",
+    out: ["cpuinfo.arm64.txt"],
+}
+
+prebuilt_etc {
+    name: "cpuinfo.arm64.txt",
+    src: ":berberis_cpuinfo_arm64_txt",
+    filename: "cpuinfo.arm64.txt",
+}
