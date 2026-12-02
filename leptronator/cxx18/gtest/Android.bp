@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Leptronator Route A (host tests only): GoogleTest built from the tree's
+// unchanged external/googletest sources against the translator-private
+// libc++ 18, so the host test binary contains a single C++ runtime.
+// `src` and `include` are committed symlinks (see ../update-links.sh).
+// GoogleTest is BSD-3-Clause (external/googletest); never part of a payload.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_static {
+    name: "libleptronator_gtest_cxx18_host",
+    defaults: ["libgtest_defaults"],
+    host_supported: true,
+    device_supported: false,
+    compile_multilib: "64",
+    srcs: ["src/gtest-all.cc"],
+    rtti: true,
+    stl: "none",
+    header_libs: ["libleptronator_cxx18_host_headers"],
+    static_libs: [
+        "libleptronator_cxx18_host_static",
+        "libleptronator_cxxabi18_host_static",
+    ],
+    target: {
+        windows: { enabled: false },
+        darwin: { enabled: false },
+        linux_bionic: { enabled: false },
+    },
+}

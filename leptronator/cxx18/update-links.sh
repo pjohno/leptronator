@@ -36,6 +36,11 @@ want() {  # prints "<link> <target>" for every link that should exist
     for f in "$TOP"/system/libbase/*.cpp "$TOP"/system/libbase/*.h; do
         echo "libbase/${f##*/} $UP6/system/libbase/${f##*/}"
     done
+    local g
+    for g in src include; do
+        echo "gtest/$g $UP6/external/googletest/googletest/$g"
+        echo "gmock/$g $UP6/external/googletest/googlemock/$g"
+    done
     for f in "$TOP"/system/libziparchive/*.cc "$TOP"/system/libziparchive/*.cpp \
              "$TOP"/system/libziparchive/*.h "$TOP"/system/libziparchive/include \
              "$TOP"/system/libziparchive/incfs_support; do

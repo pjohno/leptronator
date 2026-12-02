@@ -432,6 +432,30 @@ cc_test_host {
         "libbase",
         "liblog",
     ],
+    target: {
+        // Leptronator A14 Route A (host): the suite links libc++ 18 statically
+        // (berberis_guest_agnostic_defaults). Replace the platform's libc++
+        // 8-built gtest, gmock and shared libbase with libc++ 18 builds of the
+        // same sources, and keep the static runtime out of .dynsym so that
+        // liblog.so's libc++.so cannot bind to it (or it to libc++.so).
+        linux_glibc_x86_64: {
+            exclude_static_libs: [
+                "libgmock",
+                "libgtest",
+                "libgtest_main",
+            ],
+            exclude_shared_libs: ["libbase"],
+            static_libs: [
+                "libleptronator_gmock_cxx18_host",
+                "libleptronator_gtest_cxx18_host",
+                "libleptronator_base_cxx18_host",
+            ],
+            ldflags: [
+                "-Wl,--exclude-libs,libc++.a",
+                "-Wl,--exclude-libs,libc++abi.a",
+            ],
+        },
+    },
     // Decoder differential corpus + its undefined-coverage baseline, resolved
     // relative to the test binary at run time.
     data: [

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Leptronator Route A (host tests only): GoogleMock built from the tree's
+// unchanged external/googletest sources against the translator-private
+// libc++ 18. `src` and `include` are committed symlinks (see
+// ../update-links.sh). GoogleTest/GoogleMock are BSD-3-Clause; never part of
+// a payload.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_static {
+    name: "libleptronator_gmock_cxx18_host",
+    defaults: ["gmock_flags"],
+    host_supported: true,
+    device_supported: false,
+    compile_multilib: "64",
+    srcs: ["src/gmock-all.cc"],
+    rtti: true,
+    stl: "none",
+    header_libs: ["libleptronator_cxx18_host_headers"],
+    static_libs: [
+        "libleptronator_gtest_cxx18_host",
+        "libleptronator_cxx18_host_static",
+        "libleptronator_cxxabi18_host_static",
+    ],
+    export_static_lib_headers: ["libleptronator_gtest_cxx18_host"],
+    target: {
+        windows: { enabled: false },
+        darwin: { enabled: false },
+        linux_bionic: { enabled: false },
+    },
+}
