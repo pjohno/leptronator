@@ -28,6 +28,8 @@
 #include <jni.h>  // NOLINT [build/include_order]
 
 #include "berberis/base/checks.h"
+#include "berberis/base/logging.h"
+#include "berberis/guest_os_primitives/guest_map_shadow.h"
 #include "berberis/base/gettid.h"
 #include "berberis/base/tracing.h"
 #include "berberis/guest_abi/function_wrappers.h"
@@ -132,6 +134,97 @@ HostCode WrapGuestJNIFunction(GuestAddr pc,
   return WrapGuestFunctionImpl(pc, signature, guest_runner, name);
 }
 
+// region leptronator
+bool ConvertDalvikSignatureToShorty(const char* signature, char* shorty, size_t size) {
+  if (signature == nullptr || shorty == nullptr || size < 2) {
+    return false;
+  }
+  const char* src = signature;
+  if (*src == '!') {
+    ++src;
+  }
+  if (*src++ != '(') {
+    return false;
+  }
+  // Parses one type at *pos into a shorty character; returns false if malformed.
+  auto parse_type = [](const char*& pos, char* out) {
+    char c = *pos;
+    if (c == '[') {
+      while (*pos == '[') {
+        ++pos;
+      }
+      if (*pos == 'L') {
+        while (*pos != '\0' && *pos != ';') {
+          ++pos;
+        }
+        if (*pos != ';') return false;
+      } else if (*pos == '\0' || strchr("ZBCSIJFD", *pos) == nullptr) {
+        return false;
+      }
+      ++pos;
+      *out = 'L';
+      return true;
+    }
+    if (c == 'L') {
+      while (*pos != '\0' && *pos != ';') {
+        ++pos;
+      }
+      if (*pos != ';') return false;
+      ++pos;
+      *out = 'L';
+      return true;
+    }
+    if (c != '\0' && strchr("ZBCSIJFDV", c) != nullptr) {
+      ++pos;
+      *out = c;
+      return true;
+    }
+    return false;
+  };
+  size_t n = 1;  // shorty[0] is the return type, filled in last
+  while (*src != ')') {
+    if (*src == '\0' || n + 1 >= size) {
+      return false;
+    }
+    if (!parse_type(src, &shorty[n]) || shorty[n] == 'V') {
+      return false;  // void is not a parameter type
+    }
+    ++n;
+  }
+  ++src;  // ')'
+  if (!parse_type(src, &shorty[0]) || *src != '\0') {
+    return false;
+  }
+  shorty[n] = '\0';
+  return true;
+}
+
+JNINativeMethod* ConvertGuestJNINativeMethods(const JNINativeMethod* methods, int count) {
+  JNINativeMethod* host_methods = new JNINativeMethod[count > 0 ? count : 1];
+  for (int i = 0; i < count; ++i) {
+    host_methods[i] = methods[i];
+    GuestAddr pc = ToGuestAddr(methods[i].fnPtr);
+    if (methods[i].fnPtr == nullptr || !GuestMapShadow::GetInstance()->IsExecutable(pc, 1)) {
+      continue;  // host code (or nullptr): ART calls it directly
+    }
+    constexpr size_t kMaxShortySize = 256;
+    char shorty[kMaxShortySize];
+    if (!ConvertDalvikSignatureToShorty(methods[i].signature, shorty, kMaxShortySize)) {
+      // Leave it to ART, which rejects malformed signatures before any call.
+      ALOGE("RegisterNatives: cannot parse signature \"%s\" of %s; not wrapping",
+            methods[i].signature ? methods[i].signature : "(null)",
+            methods[i].name ? methods[i].name : "(null)");
+      continue;
+    }
+    // @CriticalNative methods take no JNIEnv*/jclass; ART only allows those
+    // with RegisterNatives for boot-image classes, so app methods always do.
+    host_methods[i].fnPtr = const_cast<void*>(WrapGuestJNIFunction(
+        pc, shorty, methods[i].name ? methods[i].name : "(registered)", true));
+  }
+  return host_methods;
+}
+// endregion
+
 HostCode WrapGuestJNIOnLoad(GuestAddr pc) {
   return WrapGuestFunctionImpl(pc, "ipp", RunGuestJNIOnLoad, "JNI_OnLoad");
 }
@@ -192,8 +285,11 @@ void DoTrampoline_JNIEnv_RegisterNatives(HostCode /* callee */, ProcessState* st
   auto [guest_env, arg_clazz, arg_methods, arg_n] = GuestParamsValues<PFN_callee>(state);
   JNIEnv* arg_env = ToHostJNIEnv(guest_env);
 
+  // Leptronator (Android 14): wrap guest fnPtrs; see ConvertGuestJNINativeMethods.
+  JNINativeMethod* host_methods = ConvertGuestJNINativeMethods(arg_methods, arg_n);
   auto&& [ret] = GuestReturnReference<PFN_callee>(state);
-  ret = (arg_env->functions)->RegisterNatives(arg_env, arg_clazz, arg_methods, arg_n);
+  ret = (arg_env->functions)->RegisterNatives(arg_env, arg_clazz, host_methods, arg_n);
+  delete[] host_methods;
 }
 
 // jint GetJavaVM(

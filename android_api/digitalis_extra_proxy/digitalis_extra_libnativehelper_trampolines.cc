@@ -145,17 +145,19 @@ void DoCustomTrampoline_jniGetNioBufferBaseArrayOffset(HostCode callee, ProcessS
 }
 
 // jniRegisterNativeMethods does FindClass(className) then env->RegisterNatives.
-// className passes through verbatim; the JNINativeMethod array passes through
-// verbatim too (identical 3-pointer LP64 layout) — the guest function pointers
-// it carries are NOT wrapped here, exactly as the native bridge's own
-// JNIEnv::RegisterNatives trampoline leaves them: the ART native-bridge layer
-// recognizes guest native fnPtrs and routes their later invocation through the
-// translator. Only the JNIEnv* needs translation.
+// className passes through verbatim; the JNINativeMethod array has the same
+// 3-pointer LP64 layout on both sides. Leptronator: its guest fnPtrs are
+// wrapped in host trampolines (ConvertGuestJNINativeMethods), because Android
+// 14's ART does not do that itself; Digitalis relied on Android 16's ART.
 void DoCustomTrampoline_jniRegisterNativeMethods(HostCode callee, ProcessState* state) {
   auto [guest_env, arg_class, arg_methods, arg_num] = GuestParamsValues<Sig_RegisterNatives>(state);
+  // Leptronator (Android 14): ART does not wrap guest fnPtrs itself; convert
+  // them as the JNIEnv::RegisterNatives trampoline does.
+  JNINativeMethod* host_methods = ConvertGuestJNINativeMethods(arg_methods, arg_num);
   auto&& [ret] = GuestReturnReference<Sig_RegisterNatives>(state);
   ret = HostFn<Sig_RegisterNatives>(callee)(
-      ToHostJNIEnv(guest_env), arg_class, arg_methods, arg_num);
+      ToHostJNIEnv(guest_env), arg_class, host_methods, arg_num);
+  delete[] host_methods;
 }
 
 // jniThrowExceptionFmt(JNIEnv*, const char* className, const char* fmt, ...) is the

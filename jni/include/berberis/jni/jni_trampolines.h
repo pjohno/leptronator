@@ -30,6 +30,22 @@ HostCode WrapGuestJNIFunction(GuestAddr pc,
                               const char* name,
                               bool has_jnienv_and_jobject);
 
+// region leptronator
+// Android 14's ART does not translate guest function pointers registered with
+// RegisterNatives (NativeBridge getTrampolineForFunctionPointer is only used by
+// later releases), so the guest-facing RegisterNatives paths convert them, as
+// Android 14's Berberis did. Returns a new[]-allocated copy of `methods` in
+// which every fnPtr that is executable guest code is replaced by a host
+// trampoline; other pointers (host code, nullptr) are kept. A later ART that
+// performs its own conversion sees host trampolines and leaves them alone.
+JNINativeMethod* ConvertGuestJNINativeMethods(const JNINativeMethod* methods, int count);
+
+// Converts a JNI method signature such as "(ILjava/lang/String;[J)V" (an
+// optional leading '!' marks a legacy fast native) into a shorty ("VILL").
+// Returns false for malformed signatures or when `size` is too small.
+bool ConvertDalvikSignatureToShorty(const char* signature, char* shorty, size_t size);
+// endregion
+
 GuestType<JNIEnv*> ToGuestJNIEnv(JNIEnv* host_jni_env);
 JNIEnv* ToHostJNIEnv(GuestType<JNIEnv*> guest_jni_env);
 
