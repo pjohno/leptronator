@@ -18,7 +18,7 @@
 
 def gen_machine_reg_class_inc(f, reg_classes):
   for reg_class in reg_classes:
-    print(f'class {reg_class.get('name')};', file=f)
+    print(f'class {reg_class.get("name")};', file=f)
   for reg_class in reg_classes:
     name = reg_class.get('name')
     regs = reg_class.get('regs')
