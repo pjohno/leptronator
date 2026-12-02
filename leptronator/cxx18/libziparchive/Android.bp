@@ -1,0 +1,34 @@
+// Leptronator Route A: system/libziparchive rebuilt against the
+// translator-private libc++ 18 (Digitalis loads guest libraries straight from
+// APKs with it). Same sources and flags as libziparchive; the sources,
+// include/ and incfs_support/ are committed symlinks to system/libziparchive
+// (see ../update-links.sh). system/libziparchive itself is unchanged.
+// libbase comes from libleptronator_base_cxx18 instead of libbase.so, so no
+// libc++ 8-built C++ library is reached through this archive either.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_static {
+    name: "libleptronator_ziparchive_cxx18",
+    defaults: [
+        "libziparchive_defaults",
+        "libziparchive_flags",
+    ],
+    device_supported: true,
+    host_supported: false,
+    compile_multilib: "64",
+    cflags: ["-DINCFS_SUPPORT_DISABLED=1"],
+    stl: "none",
+    exclude_shared_libs: ["libbase"],
+    shared_libs: ["liblog"],
+    header_libs: ["libleptronator_cxx18_headers"],
+    static_libs: [
+        "libleptronator_base_cxx18",
+        "libz",
+        "libleptronator_cxx18_static",
+        "libleptronator_cxxabi18_static",
+    ],
+    export_static_lib_headers: ["libleptronator_base_cxx18"],
+}
