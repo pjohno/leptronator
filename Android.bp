@@ -69,8 +69,12 @@ cc_defaults {
         // Host build tools (code generators) need the same C++20 library.
         linux_glibc_x86_64: {
             stl: "none",
-            // The glibc 2.17 host sysroot has __NR_getrandom but no SYS_getrandom.
-            cflags: ["-DSYS_getrandom=__NR_getrandom"],
+            // The glibc 2.17 host sysroot has the kernel's __NR_* numbers but
+            // not the matching SYS_* aliases for these newer syscalls.
+            cflags: [
+                "-DSYS_getrandom=__NR_getrandom",
+                "-DSYS_memfd_create=__NR_memfd_create",
+            ],
             header_libs: ["libleptronator_cxx18_host_headers"],
             static_libs: [
                 "libleptronator_cxx18_host_static",
