@@ -5,6 +5,40 @@ Leptronator is the ARM64-to-x86_64 Android translator: Digitalis
 build in an Android 14 tree. Read README.md, leptronator/docs/BUILDING.md
 and leptronator/docs/PROVENANCE.md first.
 
+## Engineering principles (source first)
+
+The goal is a fully maintainable, source-built Android ARM64-to-x86_64
+translator, not a collection of compatibility patches applied to
+precompiled binaries. Where a choice exists:
+
+- Rebuild components from source rather than modifying binaries.
+- Make proper source-level backports rather than runtime workarounds.
+- Rebuild incompatible dependencies rather than masking ABI
+  incompatibilities.
+- Implement missing functionality correctly rather than stubbing it.
+- Correct the underlying translator behaviour rather than patching
+  application binaries.
+- Report capabilities accurately rather than advertising unsupported
+  functionality.
+- Fix the actual problem rather than disabling the check that detects it.
+
+A source-level compatibility abstraction is acceptable when it is a
+correct, maintainable answer to a genuine platform difference. A temporary
+runtime shim needs a specific technical justification, documented
+limitations, and a plan for a permanent source-level solution. Binary
+patching, silent no-ops, false-success returns and disabled correctness
+checks must never become part of the maintained implementation.
+
+The long-term aim is control over the translator, guest libraries, proxy
+implementations, JIT compilation, CPU feature reporting and runtime
+behaviour, so that compatibility and performance problems can be
+investigated and corrected directly.
+- Keep the divergence from Digitalis and AOSP Berberis manageable.
+- Correctness, security and reproducibility come before short-term
+  compatibility gains.
+- Optimise only on the basis of measured performance, with regression
+  tests.
+
 ## What belongs here
 
 - The translation engine: decoder, interpreter, lite translator, heavy
@@ -62,8 +96,22 @@ It does not belong here:
 
 - Keep every existing copyright notice and all upstream authorship. Never
   rewrite or squash upstream commits.
-- New files: add an `SPDX-License-Identifier: Apache-2.0` line, and no
-  copyright holder until one is decided (see PROVENANCE.md).
+- New translator files: `SPDX-License-Identifier: Apache-2.0`. Attribute
+  our work collectively to "The Leptronator contributors" where an
+  attribution is needed (NOTICE, docs), but do not write copyright-holder
+  lines for it, and never change upstream notices. The audit scripts in
+  `leptronator/tools/` keep their MIT licence. Keep NOTICE's list of
+  separately licensed components current.
+- Test data:
+  - Commit only redistributable test data. Prefer independently generated
+    ARM64 instruction sequences for permanent regression tests.
+  - Material that cannot be redistributed stays outside the checkout (in the
+    local experiment workspace). Tests read it only through an explicit
+    opt-in path or variable, and skip cleanly without it.
+  - Normal builds and CI never need it.
+- When merging upstream, review new test data and any new code described
+  as captured, verbatim or harvested, then classify it in PROVENANCE.md
+  before merging.
 - Prism is reference-only. Never copy its code, patches, scripts or
   binaries, and never copy Google's proprietary NDK translator.
 - Do not publish binaries or payloads, and do not change repository
@@ -83,6 +131,15 @@ It does not belong here:
   objects may be shared with other checkouts.
 
 ## Testing requirements
+
+- **Host suite.** `berberis_arm64_host_tests` is the Digitalis ARM64 host
+  suite: decoder, interpreter, lite and heavy tiers, differential fuzzers,
+  tier coverage and kernel API. It must pass in full.
+  - Build: `m berberis_arm64_host_tests`.
+  - Run:
+    `out/host/linux-x86/testcases/berberis_arm64_host_tests/x86_64/berberis_arm64_host_tests`.
+  - It uses Route A on the host too, so it must not link the platform's
+    libc++ 8-built gtest, gmock or libbase.
 
 - Every payload: `cxx_abi_audit.py` PASS, and `elfdeps.py` with only the
   known, explained entries.

@@ -76,18 +76,6 @@ to confirm Apache-2.0 in writing. Nobody has contacted upstream yet.
 
 ## Specific third-party provenance concerns
 
-- **Decoder test corpus**
-  (`decoder/arm64_test/arm64_decoder_encodings.txt`, test data, no header).
-  - It holds 48,035 `<32-bit encoding> <mnemonic>` pairs, which Digitalis
-    commit `c27b1b5b` says were harvested from 57 guest system libraries
-    and 728 native libraries of sample apps.
-  - The entries are isolated, deduplicated instruction words, capped per
-    mnemonic, with no code sequences or symbols. They are unlikely to carry
-    the expression of the source binaries, but they are derived from
-    third-party binaries.
-  - It is not part of any payload. Review it before public distribution;
-    if in doubt, regenerate it from AOSP-built libraries with
-    `harvest_encodings.py`.
 - **Statically linked runtime in binary builds:**
   - LLVM libc++/libc++abi 18 (Apache-2.0 WITH LLVM-exception),
   - AOSP `libbase` and `libziparchive` (Apache-2.0),
@@ -104,10 +92,114 @@ to confirm Apache-2.0 in writing. Nobody has contacted upstream yet.
 - **Prism** is proprietary and reference-only. No Prism source, patches,
   scripts or binaries are in this repository.
 
+## Third-party-derived test material (review of 2026-12-02)
+
+I reviewed all Digitalis history from `android-16.0.0_r4` to `246557a3`
+(721 commits) for material taken from third-party binaries. Method:
+- every historical blob over 40 KB;
+- every non-source file ever added;
+- every diff adding or removing comments about captured, verbatim,
+  harvested or on-device code.
+
+No binary file has ever been committed. Two kinds of material exist.
+Neither is compiled into the translator or any payload, and both are
+present unchanged in the current tree. Nothing was added and later
+removed, so no older revision holds extra material.
+
+### 1. Decoder differential corpus
+
+**What and where:**
+- `decoder/arm64_test/arm64_decoder_encodings.txt`: a single version
+  (blob `88523b85f63d9a16baa6cae2b799545b3a6d7559`, 703,363 bytes, 48,035
+  lines).
+- It was added in Digitalis commit `c27b1b5b` (utzcoz, 2026-08-02:
+  "decoder: run the objdump differential on a committed corpus by
+  default"). It has never been modified, renamed or copied.
+- `harvest_encodings.py` (Apache-2.0) generates it.
+
+**Content:**
+- One `<32-bit encoding> <objdump mnemonic>` pair per line, deduplicated,
+  capped at 128 per mnemonic, spaced evenly and **sorted by encoding**.
+- The sorting removes all instruction order, so no instruction sequence,
+  basic block or function from any source binary can be recovered.
+- Each entry is a single architectural instruction word plus its
+  mnemonic. This is the kind of fact the Arm architecture specification
+  defines, and it can be produced for any encoding by any assembler.
+
+**Documented sources:** "57 guest system libraries plus 728 sample-app
+native libraries".
+- The guest libraries are AOSP builds.
+- The sample apps are Digitalis's own 159 integration-test modules
+  (`sample/hellodigitalis`, published as `DigitalisX64/sample_hello_digitalis`,
+  Apache-2.0). They are built from source and link open-source libraries
+  such as MapLibre, Qt, React Native, OpenCV, TensorFlow Lite, FFmpeg and
+  WebRTC. The test comments show the same path layout
+  (`sample/.../merged_native_libs/.../libmaplibre.so`).
+- Digitalis's list of third-party APKs downloaded from APKMirror for
+  regression testing (`apkmirror-apps.json`, 29 apps, not committed
+  anywhere) is not named as a source.
+- We cannot independently verify which binaries the harvest read. The
+  statement above is the commit's own.
+
+**Derived aggregates:** `decoder/arm64_test/arm64_decoder_undefined_baseline.txt`
+(mnemonic list) and `heavy_optimizer/arm64/arm64_tier_coverage.txt`
+(per-mnemonic counts) are statistics over the corpus and hold no
+encodings.
+
+**Use:** test-only. `berberis_arm64_host_tests` lists all three as `data`,
+and they feed `decoder_objdump_diff_test.cc` and `tier_coverage_test.cc`.
+The translator build does not need them.
+
+**Assessment: no genuine redistribution concern.**
+- The entries are isolated, order-free instruction words taken from
+  open-source builds, not machine-code sequences or functions.
+- An equivalent corpus can be regenerated from our own AOSP build
+  outputs with `harvest_encodings.py`, or synthesised per encoding class
+  from the architecture specification.
+- History rewriting is not warranted.
+
+### 2. Verbatim machine-code fragments in test sources
+
+These are in `lite_translator/arm64_to_x86_64/lite_translate_region_exec_tests.cc`:
+
+| Fragment | Source code it was compiled from | Size | Added in |
+|---|---|---|---|
+| `kMaplibreUtf8ToUtf16Engine` and its wrapper | LLVM libc++ `__codecvt_utf8_utf16<char16_t>::do_in` (in `libmaplibre.so`) | 165 + 28 instructions | `02bad658` (2026-06-17) |
+| `getAPIBaseUrl` regions | MapLibre Native (`libmaplibre.so`) and libc++ SSO destructor | 4–10 instructions each | `34a0fda7` (2026-06-19) |
+| `__memset_aarch64` fallback | AOSP bionic (Arm optimized-routines) guest `linker64` | about 30 instructions | `8809ea70` (2026-05-24) |
+| `strtoumax` | AOSP bionic guest `libc.so` | about 100 instructions | `7aff5c4f` (2026-06-04) |
+
+- These fragments are compiled from permissively licensed open-source code:
+  LLVM libc++ (Apache-2.0 WITH LLVM-exception), MapLibre Native
+  (BSD-2-Clause) and bionic (BSD-style).
+- The other register values captured on a device are pointer values, not
+  code.
+- Comments that name proprietary apps or engines (for example Unity,
+  Crossy Road, Helium) only describe a bug. The tests themselves are
+  hand-written instruction sequences.
+
+**Assessment: no genuine redistribution concern,** provided the notices
+of those projects travel with the source. `NOTICE` lists them.
+
+### Safeguards
+
+- **Never commit unredistributable data.** Test material that cannot be
+  redistributed (for example, encodings harvested from proprietary apps)
+  is never committed. Such material stays in the local experiment
+  workspace, and tests that need it read it through an explicit opt-in
+  path. Upstream's original design did the same, using an environment
+  variable (`DIGITALIS_RAST_ENC`). Normal builds and CI use only
+  committed, redistributable data.
+- **Reviewing upstream updates:** when merging Digitalis updates, run
+  `git log -p` over new test data and over comments mentioning captured
+  or verbatim code. Any new third-party-derived material must be
+  classified before it is merged (see CLAUDE.md).
+
 ## Our modifications
 
 Our changes are the commits after `246557a3` on `main`, each an ordinary
-reviewable commit. They are licensed under Apache-2.0, except
-`leptronator/tools/*.py`, which keep their MIT SPDX headers. The copyright
-holder for our modifications has not been decided yet, so no copyright
-lines have been added on our behalf.
+reviewable commit by the repository-local identity "Claude Development".
+They are attributed collectively to "The Leptronator contributors" and
+licensed under Apache-2.0, except `leptronator/tools/*.py` (MIT). No
+copyright ownership is asserted on our behalf in source headers, and
+upstream notices are unchanged.
