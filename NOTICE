@@ -1,0 +1,32 @@
+Leptronator
+An experimental ARM64-to-x86_64 Android binary translator, derived from
+Digitalis and AOSP Berberis.
+
+This repository contains software from the following projects, each under
+the Apache License, Version 2.0 (see LICENSE):
+
+  Android Open Source Project: Berberis
+  (platform/frameworks/libs/binary_translation)
+  Copyright The Android Open Source Project.
+
+  Digitalis
+  (https://github.com/DigitalisX64/platform_frameworks_libs_binary_translation)
+  Copyright (C) 2026 utzcoz and other Digitalis contributors, as recorded
+  in the individual source files and the Git history.
+
+Leptronator modifications are the commits after Digitalis revision
+246557a31ba5ba055b897d377fb8ced8afbcb5be; their authors are recorded in
+the Git history. Files under leptronator/tools/ are under the MIT licence
+stated in their SPDX headers.
+
+Binary builds also statically link the following, which are not part of
+this repository:
+  - LLVM libc++ and libc++abi 18 (from the AOSP clang-r510928 toolchain
+    prebuilt): Apache License 2.0 with LLVM Exceptions.
+  - AOSP system/libbase and system/libziparchive: Apache License 2.0.
+  - zlib (AOSP external/zlib): zlib licence.
+Their notices must accompany any binary distribution.
+
+Android and Berberis are projects and/or trademarks of Google LLC.
+Leptronator is not affiliated with, endorsed by or sponsored by Google,
+Valve or the Digitalis project.
