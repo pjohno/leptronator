@@ -411,6 +411,11 @@ cc_test_host {
 cc_test_host {
     name: "berberis_arm64_host_tests",
     defaults: ["berberis_defaults"],
+    // Leptronator A14: Android 14's Soong builds host tests for both host
+    // arches by default (Android 16 builds host code 64-bit only). The ARM64
+    // translator and every test library below are x86_64-only, so build the
+    // suite for the 64-bit host only.
+    compile_multilib: "64",
     static_libs: [
         "libberberis_assembler",
         "libberberis_base",
