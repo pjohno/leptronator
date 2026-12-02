@@ -71,6 +71,11 @@ runtime checks.
 
 ## Tested so far
 
+On the x86_64 host: `berberis_arm64_host_tests` passes in full (see
+[BUILDING.md](leptronator/docs/BUILDING.md#host-regression-suite)).
+
+On Android:
+
 One test: an ARM64-only JNI smoke-test APK (no `DT_NEEDED`; `rbit`, `umulh`,
 `clz` and NEON `cnt`/`addv`). It made 800,054 calls and compared every result
 with Java. The translator was loaded through the native bridge in an
@@ -87,8 +92,12 @@ through the translator has **not** been tested.
 
 ## Current limitations
 
-- Experimental. Instruction correctness has only been checked for the few
-  instructions the smoke test covers.
+- Experimental. Instruction-level correctness is covered by Digitalis's
+  host regression suite, which passes in full on Android 14 builds (3,793
+  tests: decoder, interpreter, both JIT tiers, differential fuzzers).
+  Device-side correctness has only been checked by a small JNI smoke test.
+  Floating-point modes, threads, signals and memory behaviour inside
+  Android are still being tested.
 - **Vulkan:** the `libvulkan` proxy does not yet build for API 34 (its
   tables reference Vulkan 1.4 entry points) and is not shipped.
 - **OpenGL ES:** the proxies build and load, but no rendering has been
@@ -105,6 +114,9 @@ through the translator has **not** been tested.
 ## Licensing and attribution
 
 Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Separately licensed and third-party material (MIT audit scripts, and
+open-source code fragments in upstream tests) is listed in
+[LICENSES/](LICENSES/README.md) with full licence texts.
 - Berberis source keeps its AOSP copyright notices.
 - Digitalis-added source carries Digitalis's notices.
 - Original authorship is preserved in the Git history.

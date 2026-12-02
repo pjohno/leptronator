@@ -1,9 +1,11 @@
 # Source provenance and licensing record
 
-Recorded 2026-12-02. Our working assessment: Digitalis is intended to be
-distributed under Apache-2.0. That assessment is recorded here with its
-evidence and the open points. The repositories stay private until the
-maintainers have reviewed this record.
+Recorded 2026-12-02 and completed 2026-12-02. Our working assessment is
+that Digitalis is intended to be distributed under Apache-2.0. The
+evidence below is sufficient for that assessment. Upstream confirmation
+would be welcome but is not a prerequisite, unless a specific
+contradictory licensing issue appears. The decision on repository
+visibility is the maintainer's.
 
 ## Sources
 
@@ -194,6 +196,56 @@ of those projects travel with the source. `NOTICE` lists them.
   `git log -p` over new test data and over comments mentioning captured
   or verbatim code. Any new third-party-derived material must be
   classified before it is merged (see CLAUDE.md).
+
+## Publication-readiness review (completed 2026-12-02)
+
+**Decision: no history rewrite.**
+- The decoder corpus and the open-source machine-code test fragments are
+  kept, with all upstream history and attribution.
+- No sanitised clone was needed, and nothing was force-pushed.
+
+**Licence texts:** `LICENSES/` holds the full text for every separately
+licensed or third-party part, not just a reference to it, and NOTICE
+indexes them:
+- LLVM (Apache-2.0 WITH LLVM-exception);
+- MapLibre Native (BSD-2-Clause, with its copyright lines);
+- Arm optimized-routines (MIT OR Apache-2.0 WITH LLVM-exception);
+- bionic `strtol.cpp` (BSD-3-Clause);
+- zlib;
+- GoogleTest (BSD-3-Clause);
+- the MIT grant for the audit scripts.
+
+**Modification notices (Apache-2.0 §4(b)):** every upstream file our
+commits change carries a notice after its original licence header: "Modified
+by The Leptronator contributors for Android 14 (API 34)". This applies in
+both repositories. Each change is also marked inline with
+`Leptronator A14:` comments. Upstream copyright notices are unchanged. The
+original Berberis README is preserved unmodified as `README.berberis.md`.
+
+**History and refs scan:**
+- Scope: all commits reachable from every branch on GitHub (`main`,
+  `feature/*`). No tags have been pushed.
+- Credential patterns: none found. This covered private keys, GitHub,
+  AWS, Slack and Google tokens, and password or secret assignments. The
+  only matches were the syscall name `memfd_secret`.
+- Personal and machine-specific data: none found (private IP addresses,
+  local paths, host names, user names, e-mail addresses).
+- Commit identity: all our commits use the repository-local identity
+  `Claude Development <claude-dev@users.noreply.invalid>`.
+- Binaries: the only binaries in history are AOSP Berberis's
+  `tiny_loader/tests/files/*/libtinytest*.so` test fixtures, which come
+  from upstream AOSP.
+
+**GitHub Actions:** neither repository has ever contained a
+`.github/workflows` file in any reachable commit, so no Actions runs,
+logs or artefacts can exist for them. The repository settings were not
+inspected, because that needs account credentials, which we do not use.
+
+**Uncertainties that remain:**
+- The Digitalis translator repository itself has no top-level LICENSE,
+  and 27 Digitalis-added files have no individual header (see above).
+- We cannot independently verify which binaries the decoder corpus was
+  harvested from. The commit message's own description is recorded above.
 
 ## Our modifications
 

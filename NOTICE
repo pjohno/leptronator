@@ -19,21 +19,32 @@ commits after Digitalis revision 246557a31ba5ba055b897d377fb8ced8afbcb5be,
 and their authors are recorded in the Git history. Upstream copyright
 notices are unchanged.
 
+Full licence texts for every separately licensed or third-party part are
+in LICENSES/ (index: LICENSES/README.md).
+
 Separately licensed components in this repository:
-  - leptronator/tools/*.py: MIT (see their SPDX headers).
+  - leptronator/tools/{cxx_abi_audit,elfdeps,bp_refs}.py: MIT.
+    Copyright (c) 2026 contributors to the experimental Lepton x86_64 port.
+    (LICENSES/MIT-leptronator-tools.txt)
 
 Third-party material in upstream test sources and test data (not compiled
 into the translator or any payload; see leptronator/docs/PROVENANCE.md):
   - Short AArch64 machine-code fragments in
     lite_translator/arm64_to_x86_64/lite_translate_region_exec_tests.cc,
-    compiled from LLVM libc++ (Apache-2.0 WITH LLVM-exception), MapLibre
-    Native (BSD-2-Clause) and AOSP bionic (BSD-style).
+    compiled from:
+      LLVM libc++ (Apache-2.0 WITH LLVM-exception; LLVM Project);
+      MapLibre Native (BSD-2-Clause; Copyright (c) 2021 MapLibre
+        contributors, (c) 2018-2021 MapTiler.com, (c) 2014-2020 Mapbox);
+      bionic __memset_aarch64 from Arm optimized-routines (MIT OR
+        Apache-2.0 WITH LLVM-exception; Copyright (c) 1999-2022 Arm Limited);
+      bionic strtoumax (BSD-3-Clause; Copyright (c) 1992 The Regents of the
+        University of California).
   - decoder/arm64_test/arm64_decoder_encodings.txt: individual instruction
     encodings sampled from AOSP guest libraries and from Digitalis's
     open-source sample applications.
 
 Binary builds also statically link the following, which are not part of
-this repository:
+this repository (texts in LICENSES/):
   - LLVM libc++ and libc++abi 18 (from the AOSP clang-r510928 toolchain
     prebuilt): Apache License 2.0 with LLVM Exceptions.
   - AOSP system/libbase and system/libziparchive: Apache License 2.0.
