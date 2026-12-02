@@ -259,9 +259,8 @@ cc_test_host {
             ],
             static_libs: [
                 "libberberis_backend_riscv64_to_x86_64",
-                // Note: we don't even need to use anything from that library, just need to ensure it
-                // can be compiled successfully: all checks are done with static_asserts.
-                "libberberis_emulated_libvulkan_api_checker",
+                // Leptronator A14: libberberis_emulated_libvulkan_api_checker dropped from host
+                // tests (static_assert-only checker; hwvulkan_headers is target-only in Android 14).
                 "libberberis_guest_abi_riscv64",
                 "libberberis_guest_os_primitives_riscv64",
                 "libberberis_guest_state_riscv64",

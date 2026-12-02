@@ -86,7 +86,7 @@ cc_library_shared {
 cc_library_static {
     name: "libberberis_emulated_libvulkan_api_checker",
     defaults: ["berberis_defaults_64"],
-    host_supported: true,
+    // Leptronator A14: target only; Android 14's hwvulkan_headers is not host_supported.
     native_bridge_supported: true,
     srcs: [":native_bridge_proxy_libvulkan_checker"],
     header_libs: [
