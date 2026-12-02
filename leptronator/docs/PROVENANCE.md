@@ -89,8 +89,14 @@ to confirm Apache-2.0 in writing. Nobody has contacted upstream yet.
   BoringSSL and SQLite binaries extracted from Google CI images; we do not
   use them.
 - **Teto** (https://github.com/denialwm/teto) is Apache-2.0 and its
-  NOTICE names AOSP, utzcoz and the Droidloom authors. No Teto changes are
-  included yet. Any that are adopted must keep Teto's attribution.
+  [NOTICE](TETO-NOTICE) names AOSP, utzcoz and the Droidloom authors.
+  The consolidated alpha incorporates three patches by Doctor Logix:
+  opt-in anonymous mapping reservations (`3ba3e754` / `a280533b`),
+  FPCR rounding and FP16 (`6af0d88d` / `761a2425`), and BRK/SIGTRAP
+  and ptrace metadata (`558c400f` / `10477541`). The first revision is
+  the original Teto commit and the second is the adapted Leptronator
+  commit on the combined baseline. The reservation policy stays opt-in.
+  The included Teto NOTICE is from `160990282901f3cbfa9afcbb740efa00a0d5c88f`.
 - **Prism** is proprietary and reference-only. No Prism source, patches,
   scripts or binaries are in this repository.
 
