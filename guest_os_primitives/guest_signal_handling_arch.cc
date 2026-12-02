@@ -33,6 +33,7 @@
 #include "berberis/base/bit_util.h"
 // endregion
 #include "berberis/base/host_signal.h"
+#include "berberis/base/logging.h"
 #include "berberis/base/tracing.h"
 #include "berberis/guest_abi/guest_call.h"
 #include "berberis/guest_os_primitives/guest_signal_arch.h"
@@ -107,6 +108,18 @@ void ProcessGuestSignal(GuestThread* thread, const Guest_sigaction* sa, Guest_si
           "taking default action (terminate) instead of livelocking",
           info->si_signo,
           ToHostAddr<void>(sa->guest_sa_sigaction));
+    // Leptronator: the process is about to be terminated; say why at error
+    // level, with the guest context, so the cause is visible without tracing.
+    ALOGE("terminating: guest signal %d (si_code=%d fault_addr=%p) has a misaligned "
+          "handler %p; guest pc=0x%lx lr=0x%lx sp=0x%lx sa_flags=0x%lx",
+          info->si_signo,
+          info->si_code,
+          info->si_addr,
+          ToHostAddr<void>(sa->guest_sa_sigaction),
+          (unsigned long)GetInsnAddr(GetCPUState(*state)),
+          (unsigned long)GetCPUState(*state).x[30],
+          (unsigned long)pre_altstack_sp,
+          (unsigned long)sa->sa_flags);
     // Reset to the host default disposition and re-raise so the host kernel
     // performs the default action for this signal (terminate + tombstone).
     struct sigaction dfl {};
