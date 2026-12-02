@@ -1,0 +1,21 @@
+/* Leptronator A14 Route A (libberberis_arm64, android_x86_64 only).
+ * The translator links a private static libc++ 18. --exclude-libs localises
+ * the archive members; this script also localises std::/libc++abi template
+ * instances and vtables emitted by Berberis and libbase objects with default
+ * visibility. Without it they stay in .dynsym, where the platform libc++.so
+ * (libc++ 8, loaded globally by app_process) could interpose on them.
+ * Only C++ runtime names are listed; every other symbol keeps its binding,
+ * so the interface used by libberberis_proxy_* is unchanged. */
+{
+  local:
+    _ZNSt3__1*; _ZNKSt3__1*;
+    _ZTVNSt3__1*; _ZTINSt3__1*; _ZTSNSt3__1*; _ZTTNSt3__1*;
+    _ZThn*NSt3__1*; _ZTv*NSt3__1*; _ZGVNSt3__1*; _ZTHNSt3__1*; _ZTWNSt3__1*;
+    _ZTVN10__cxxabiv1*; _ZTIN10__cxxabiv1*; _ZTSN10__cxxabiv1*;
+    _Znwm*; _Znam*; _ZdlPv*; _ZdaPv*;
+    /* Patterns, not exact names: lld runs with --no-undefined-version and
+     * the no-exceptions runtime lacks some of these (e.g. the personality). */
+    __cxa_guard_*; __cxa_*virtual*; __cxa_demangle*;
+    __cxa_get_globals*; __cxa_*_handler*; __cxa_uncaught_exception*;
+    __dynamic_cast*; __gxx_personality_v0*;
+};

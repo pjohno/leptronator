@@ -37,6 +37,46 @@ cc_defaults {
         darwin: {
             enabled: false,
         },
+        // Leptronator A14 Route A: Android 14's platform libc++ (8000) lacks the
+        // C++20 library support this code needs. Build the device host side
+        // against the toolchain's libc++ 18 (no-exceptions platform variant)
+        // and link it statically, localising its symbols in every DSO so that
+        // nothing binds to or interposes on the platform libc++.so.
+        android_x86_64: {
+            stl: "none",
+            header_libs: ["libleptronator_cxx18_headers"],
+            static_libs: [
+                // libbase and libziparchive rebuilt against libc++ 18 replace
+                // the libc++ 8-built platform archives.
+                "libleptronator_ziparchive_cxx18",
+                "libleptronator_base_cxx18",
+                "libleptronator_cxx18_static",
+                "libleptronator_cxxabi18_static",
+            ],
+            exclude_static_libs: [
+                "libbase",
+                "libziparchive",
+            ],
+            ldflags: [
+                // Archive names as the prebuilts are linked (not the module names).
+                "-Wl,--exclude-libs,libc++_static_noexcept.a",
+                "-Wl,--exclude-libs,libc++abi_noexcept.a",
+                // Private copies, not used across DSOs: keep them out of .dynsym.
+                "-Wl,--exclude-libs,libz.a",
+                "-Wl,--exclude-libs,libleptronator_ziparchive_cxx18.a",
+            ],
+        },
+        // Host build tools (code generators) need the same C++20 library.
+        linux_glibc_x86_64: {
+            stl: "none",
+            // The glibc 2.17 host sysroot has __NR_getrandom but no SYS_getrandom.
+            cflags: ["-DSYS_getrandom=__NR_getrandom"],
+            header_libs: ["libleptronator_cxx18_host_headers"],
+            static_libs: [
+                "libleptronator_cxx18_host_static",
+                "libleptronator_cxxabi18_host_static",
+            ],
+        },
     },
     arch: {
         arm: {
@@ -545,6 +585,12 @@ cc_library_shared {
         },
     },
     target: {
+        android_x86_64: {
+            // Leptronator A14 Route A: localise std:: template instances that
+            // Berberis/libbase objects emit with default visibility, so that
+            // nothing here binds to or interposes on the platform libc++.so.
+            version_script: "leptronator_hide_cxx_runtime.map",
+        },
         android: {
             whole_static_libs: [
                 "libberberis_jni_arm64",
