@@ -18,6 +18,7 @@
 
 #include <sys/auxv.h>
 #include <cstdint>
+#include <cstring>
 
 #include "berberis/base/bit_util.h"  // AlignDown
 #include "berberis/calling_conventions/calling_conventions_arm64.h"
@@ -50,10 +51,24 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
   // init_progname; the riscv64 path also doesn't set it, but providing the
   // executable path here matches what the kernel would set on a real exec().
   const char* execfn = (argc > 0 && argv[0] != nullptr) ? argv[0] : "<guest>";
+
+  // Leptronator: like the kernel, place AT_RANDOM's 16 bytes on the new
+  // process's own stack. `random_bytes` lives in the caller's host stack
+  // frame; for apps the guest main thread's host thread exits after
+  // initialisation (AppProcessPostInit), unmapping that frame, which left
+  // getauxval(AT_RANDOM) and /proc/self/auxv pointing at freed memory (the Go
+  // runtime reads it at start-up and crashed). The guest main thread's stack
+  // is never unmapped (GuestThread::DisallowStackUnmap), so this copy lives
+  // as long as the process. argv[0] (AT_EXECFN) and envp are process-lifetime
+  // already.
+  guest_sp -= sizeof(*random_bytes);
+  uint8_t* guest_random = ToHostAddr<uint8_t>(guest_sp);
+  memcpy(guest_random, *random_bytes, sizeof(*random_bytes));
+
   const uint64_t auxv[] = {
       AT_HWCAP,      arm64::kGuestHwcap,
       arm64::kAtHwcap2, arm64::kGuestHwcap2,
-      AT_RANDOM,     ToGuestAddr(random_bytes),
+      AT_RANDOM,     ToGuestAddr(guest_random),
       AT_SECURE,     false,
       AT_BASE,       linker_base_addr,
       AT_PHDR,       phdr,
