@@ -1,0 +1,27 @@
+// Leptronator Route A: system/libbase rebuilt against the translator-private
+// libc++ 18, so that no object in a Berberis host DSO is compiled against
+// Android 14's libc++ 8 headers. Same sources and flags as libbase
+// (libbase_defaults); the *.cpp and *.h here are committed symlinks to
+// system/libbase (see ../update-links.sh). system/libbase itself is unchanged.
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_static {
+    name: "libleptronator_base_cxx18",
+    defaults: ["libbase_defaults"],
+    device_supported: true,
+    host_supported: false,
+    compile_multilib: "64",
+    stl: "none",
+    header_libs: [
+        "libleptronator_cxx18_headers",
+        "libbase_headers",
+    ],
+    export_header_lib_headers: ["libbase_headers"],
+    static_libs: [
+        "libleptronator_cxx18_static",
+        "libleptronator_cxxabi18_static",
+    ],
+}

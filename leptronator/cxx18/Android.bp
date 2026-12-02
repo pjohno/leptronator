@@ -1,0 +1,102 @@
+// Leptronator Route A: translator-private C++ runtime for the Berberis host side.
+//
+// Android 14's platform libc++ (external/libcxx, _LIBCPP_VERSION 8000) lacks the
+// C++20 library support Digitalis needs. These modules expose the libc++ 18
+// that ships with the build's own compiler (clang-r510928), using the
+// no-exceptions platform variant that matches Berberis (-fno-exceptions,
+// -fno-rtti). It is linked statically into each Berberis host DSO and its
+// symbols are localised there (see berberis_guest_agnostic_defaults patch).
+// The platform libc++.so is not touched or replaced.
+//
+// `include_site`, `include`, `lib`, `host_include_site` and `host_lib` are
+// committed relative symlinks into the AOSP tree's own toolchain prebuilt, so
+// this repository must be checked out at frameworks/libs/binary_translation
+// (see update-links.sh):
+//   include_site -> prebuilts/clang/host/linux-x86/clang-r510928/android_libc++/platform_noexcept/x86_64/include/c++/v1
+//                   (__config_site only: ABI namespace __1, no-exceptions build)
+//   include      -> prebuilts/clang/host/linux-x86/clang-r510928/include/c++/v1 (libc++ 18 headers)
+//   lib     -> prebuilts/clang/host/linux-x86/clang-r510928/android_libc++/platform_noexcept/x86_64/lib
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_headers {
+    name: "libleptronator_cxx18_headers",
+    device_supported: true,
+    host_supported: false,
+    sdk_version: "",
+    stl: "none",
+    system_shared_libs: [],
+    export_system_include_dirs: [
+        "include_site", // must precede include: provides __config_site
+        "include",
+    ],
+}
+
+cc_prebuilt_library_static {
+    name: "libleptronator_cxx18_static",
+    device_supported: true,
+    host_supported: false,
+    stl: "none",
+    system_shared_libs: [],
+    compile_multilib: "64",
+    arch: {
+        x86_64: {
+            srcs: ["lib/libc++_static_noexcept.a"],
+        },
+    },
+}
+
+cc_prebuilt_library_static {
+    name: "libleptronator_cxxabi18_static",
+    device_supported: true,
+    host_supported: false,
+    stl: "none",
+    system_shared_libs: [],
+    compile_multilib: "64",
+    arch: {
+        x86_64: {
+            srcs: ["lib/libc++abi_noexcept.a"],
+        },
+    },
+}
+
+// Host (glibc) build tools only: Berberis code generators are built from the
+// same C++20 sources. They run at build time and never ship in a payload.
+//   host_include_site -> prebuilts/clang/host/linux-x86/clang-r510928/include/x86_64-unknown-linux-gnu/c++/v1
+//   host_lib          -> prebuilts/clang/host/linux-x86/clang-r510928/lib/x86_64-unknown-linux-gnu
+cc_library_headers {
+    name: "libleptronator_cxx18_host_headers",
+    host_supported: true,
+    device_supported: false,
+    stl: "none",
+    export_system_include_dirs: [
+        "host_include_site",
+        "include",
+    ],
+}
+
+cc_prebuilt_library_static {
+    name: "libleptronator_cxx18_host_static",
+    host_supported: true,
+    device_supported: false,
+    stl: "none",
+    target: {
+        linux_glibc_x86_64: {
+            srcs: ["host_lib/libc++.a"],
+        },
+    },
+}
+
+cc_prebuilt_library_static {
+    name: "libleptronator_cxxabi18_host_static",
+    host_supported: true,
+    device_supported: false,
+    stl: "none",
+    target: {
+        linux_glibc_x86_64: {
+            srcs: ["host_lib/libc++abi.a"],
+        },
+    },
+}
