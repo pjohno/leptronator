@@ -24,6 +24,9 @@
 // region digitalis - logcat dump on entry to HandleFatalSignal
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 #endif
 // endregion
@@ -37,6 +40,65 @@ namespace berberis {
 namespace {
 
 struct sigaction g_orig_action[NSIG];
+
+#if defined(__ANDROID__)
+// Leptronator: reads one word without faulting (the crash may come from a
+// wild pointer, so the stack and frame chain cannot be trusted).
+bool SafeReadWord(uintptr_t addr, uintptr_t* value) {
+  // write() from an unreadable address fails with EFAULT instead of faulting,
+  // and works under app seccomp policies (process_vm_readv may be blocked).
+  static int fds[2] = {-1, -1};
+  if (addr == 0 || (fds[0] < 0 && syscall(SYS_pipe2, fds, O_CLOEXEC | O_NONBLOCK) != 0)) {
+    return false;
+  }
+  if (syscall(SYS_write, fds[1], reinterpret_cast<void*>(addr), sizeof(*value)) !=
+      static_cast<long>(sizeof(*value))) {
+    return false;
+  }
+  return syscall(SYS_read, fds[0], value, sizeof(*value)) == static_cast<long>(sizeof(*value));
+}
+
+void LogHostFrame(const char* what, int index, uintptr_t pc) {
+  Dl_info info{};
+  if (pc != 0 && dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_fname != nullptr) {
+    __android_log_print(ANDROID_LOG_ERROR, "berberis", "  %s #%02d pc 0x%lx %s+0x%lx (%s+0x%lx)",
+                        what, index, static_cast<unsigned long>(pc), info.dli_fname,
+                        static_cast<unsigned long>(pc - reinterpret_cast<uintptr_t>(info.dli_fbase)),
+                        info.dli_sname ? info.dli_sname : "?",
+                        static_cast<unsigned long>(info.dli_saddr ? pc - reinterpret_cast<uintptr_t>(info.dli_saddr) : 0));
+  } else {
+    __android_log_print(ANDROID_LOG_ERROR, "berberis", "  %s #%02d pc 0x%lx (not in a loaded library)",
+                        what, index, static_cast<unsigned long>(pc));
+  }
+}
+
+// Leptronator: host-side backtrace for fatal signals. The word at RSP is the
+// return address when the fault is a call to a bad target (RIP == si_addr);
+// the RBP chain covers frame-pointer code. Debuggerd does not always run in
+// Lepton containers, so this is often the only native backtrace available.
+void LogHostBacktrace(const ucontext_t* uc) {
+  uintptr_t rip = uc->uc_mcontext.gregs[REG_RIP];
+  uintptr_t rsp = uc->uc_mcontext.gregs[REG_RSP];
+  uintptr_t rbp = uc->uc_mcontext.gregs[REG_RBP];
+  LogHostFrame("rip", 0, rip);
+  uintptr_t top;
+  if (SafeReadWord(rsp, &top)) {
+    LogHostFrame("[rsp]", 0, top);
+  }
+  for (int i = 1; i < 32 && rbp != 0; ++i) {
+    uintptr_t next_rbp;
+    uintptr_t ret;
+    if (!SafeReadWord(rbp, &next_rbp) || !SafeReadWord(rbp + sizeof(uintptr_t), &ret) || ret == 0) {
+      break;
+    }
+    LogHostFrame("rbp", i, ret);
+    if (next_rbp <= rbp) {
+      break;  // frame chain must grow towards higher addresses
+    }
+    rbp = next_rbp;
+  }
+}
+#endif  // defined(__ANDROID__)
 
 }  // namespace
 
@@ -64,6 +126,9 @@ void HandleFatalSignal(int sig, siginfo_t* info, void* context) {
         "host_rsp=0x%lx host_rbp=0x%lx",
         sig, info ? info->si_addr : nullptr, info ? info->si_code : 0,
         host_rip, host_rsp, host_rbp);
+    if (uc) {
+      LogHostBacktrace(uc);
+    }
   }
 #endif
   // endregion
