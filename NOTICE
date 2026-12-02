@@ -51,6 +51,12 @@ this repository (texts in LICENSES/):
   - zlib (AOSP external/zlib): zlib licence.
 Their notices must accompany any binary distribution.
 
+Teto (https://github.com/denialwm/teto) contributed the opt-in anonymous
+mapping reservation policy, FPCR rounding/FP16 fixes, and ARM64 BRK, SIGTRAP
+and ptrace metadata fixes. These patches retain Doctor Logix's authorship.
+Copyright (C) 2026 The Droidloom Authors (Droidloom additions). See
+leptronator/docs/TETO-NOTICE for the upstream notice.
+
 Android and Berberis are projects and/or trademarks of Google LLC.
 Leptronator is not affiliated with, endorsed by or sponsored by Google,
 Valve or the Digitalis project.
