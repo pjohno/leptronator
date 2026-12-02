@@ -40,6 +40,9 @@
 #include "berberis/guest_os_primitives/guest_map_shadow.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/kernel_api/main_executable_real_path_emulation.h"
+// region leptronator
+#include "berberis/kernel_api/guest_auxv.h"
+// endregion
 
 namespace berberis {
 
@@ -58,13 +61,22 @@ class EmulatedFileDescriptors {
   EmulatedFileDescriptors(const EmulatedFileDescriptors&) = delete;
   EmulatedFileDescriptors& operator=(const EmulatedFileDescriptors&) = delete;
 
-  void Add(int fd) {
+  // Leptronator: remember which procfs file the fd stands in for (the value was
+  // unused before), so fstat/fstatfs can describe the real procfs file.
+  void Add(int fd, int kind = 0) {
     std::lock_guard lock(mutex_);
-    auto [unused_it, inserted] = fds_.insert(std::make_pair(fd, 0));
+    auto [it, inserted] = fds_.insert(std::make_pair(fd, kind));
     if (!inserted) {
       // We expect every fd to be added at most once. But if it breaks let's consider it non-fatal.
       TRACE("Detected duplicated fd in EmulatedFileDescriptors");
+      it->second = kind;
     }
+  }
+
+  int Kind(int fd) {
+    std::lock_guard lock(mutex_);
+    auto it = fds_.find(fd);
+    return it == fds_.end() ? -1 : it->second;
   }
 
   bool Contains(int fd) {
@@ -83,9 +95,48 @@ class EmulatedFileDescriptors {
  private:
   std::mutex mutex_;
   Arena arena_;
-  // We use it as a set because we don't have ArenaSet, so client data isn't really used.
+  // fd -> EmulatedProcFile kind.
   ArenaMap<int, int> fds_;
 };
+
+// region leptronator
+// Procfs files the guest gets a synthesised view of. Values index kProcPaths.
+enum EmulatedProcFile : int {
+  kEmulatedProcSelfMaps = 0,
+  kEmulatedProcCpuinfo = 1,
+  kEmulatedProcSelfAuxv = 2,
+};
+constexpr const char* kEmulatedProcPaths[] = {"/proc/self/maps", "/proc/cpuinfo", "/proc/self/auxv"};
+
+// True if `path` (relative to `dirfd`, as openat would resolve it) names the
+// same file as `target`. Comparing inodes covers /proc/self/X, /proc/<pid>/X,
+// symlinks and dirfd-relative paths alike. With O_NOFOLLOW a symlink final
+// component never matches (the kernel would fail such an open with ELOOP).
+bool IsSameFileAt(int dirfd, const char* path, int host_flags, const char* target) {
+  struct stat cur_stat;
+  struct stat target_stat;
+  if (path == nullptr) {
+    return false;
+  }
+  int at_flags = (host_flags & O_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0;
+  if (fstatat(dirfd, path, &cur_stat, at_flags) != 0 || S_ISLNK(cur_stat.st_mode)) {
+    return false;
+  }
+  return stat(target, &target_stat) == 0 && cur_stat.st_ino == target_stat.st_ino &&
+         cur_stat.st_dev == target_stat.st_dev;
+}
+
+// Common open semantics for a synthesised read-only procfs file: refuse write
+// access like procfs does, honour O_CLOEXEC, and track the fd.
+int FinishEmulatedProcFd(int mem_fd, int host_flags, EmulatedProcFile kind) {
+  lseek(mem_fd, 0, SEEK_SET);
+  if ((host_flags & O_CLOEXEC) == 0) {
+    fcntl(mem_fd, F_SETFD, 0);
+  }
+  EmulatedFileDescriptors::GetInstance()->Add(mem_fd, kind);
+  return mem_fd;
+}
+// endregion
 
 // It's macro since we use it as string literal below.
 #define PROC_SELF_MAPS "/proc/self/maps"
@@ -226,19 +277,14 @@ int OpenatProcSelfMapsForGuest(int dirfd, int flags, mode_t mode) {
 
   lseek(mem_fd, 0, 0);
 
-  EmulatedFileDescriptors::GetInstance()->Add(mem_fd);
+  EmulatedFileDescriptors::GetInstance()->Add(mem_fd, kEmulatedProcSelfMaps);
 
   return mem_fd;
 }
 
-bool IsProcSelfMaps(const char* path, int flags) {
-  struct stat cur_stat;
-  struct stat proc_stat;
-  // This check works for /proc/self/maps itself as well as symlinks (unless AT_SYMLINK_NOFOLLOW is
-  // requested). As an added benefit it gracefully handles invalid pointers in path.
-  return stat(path, &cur_stat) == 0 && stat(PROC_SELF_MAPS, &proc_stat) == 0 &&
-         !(S_ISLNK(cur_stat.st_mode) && (flags & AT_SYMLINK_NOFOLLOW)) &&
-         cur_stat.st_ino == proc_stat.st_ino && cur_stat.st_dev == proc_stat.st_dev;
+bool IsProcSelfMaps(int dirfd, const char* path, int flags) {
+  // Leptronator: resolve relative to dirfd, like the openat being emulated.
+  return IsSameFileAt(dirfd, path, flags, PROC_SELF_MAPS);
 }
 
 // In zygote this is not needed because native bridge is mounting
@@ -248,25 +294,17 @@ bool IsProcSelfMaps(const char* path, int flags) {
 // Note that current selinux policies prevent us from mounting /proc/cpuinfo
 // (replicating what zygote process does) for executables hence we need to
 // emulate it here.
-const char* TryTranslateProcCpuinfoPath(const char* path, int flags) {
-#if defined(__ANDROID__)
-  struct stat cur_stat;
-  struct stat cpuinfo_stat;
-
-  if (stat(path, &cur_stat) == -1 || stat("/proc/cpuinfo", &cpuinfo_stat) == -1) {
-    return nullptr;
-  }
-
-  if (S_ISLNK(cur_stat.st_mode) && (flags & AT_SYMLINK_NOFOLLOW)) {
-    return nullptr;
-  }
-
-  if ((cur_stat.st_ino == cpuinfo_stat.st_ino) && (cur_stat.st_dev == cpuinfo_stat.st_dev)) {
+const char* TryTranslateProcCpuinfoPath(int dirfd, const char* path, int flags) {
+  // Leptronator: also on host builds for the arm64 guest, where the view is
+  // synthesised rather than read from a file (and so can be unit-tested).
+#if defined(__ANDROID__) || defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+  // Leptronator: dirfd-aware match (see IsSameFileAt).
+  if (IsSameFileAt(dirfd, path, flags, "/proc/cpuinfo")) {
     TRACE("openat: Translating %s to %s", path, kGuestCpuinfoPath);
     return kGuestCpuinfoPath;
   }
 #else
-  UNUSED(path, flags);
+  UNUSED(dirfd, path, flags);
 #endif
   return nullptr;
 }
@@ -279,6 +317,10 @@ const char* TryTranslateProcCpuinfoPath(const char* path, int flags) {
 // rather than a hard-coded value. Mirrors OpenatProcSelfMapsForGuest's
 // synthesize-into-a-memfd approach.
 int OpenatProcCpuinfoForGuest(int dirfd, int flags, mode_t mode) {
+  if ((flags & O_ACCMODE) != O_RDONLY) {
+    errno = EACCES;  // procfs cpuinfo is read-only
+    return -1;
+  }
   long online = sysconf(_SC_NPROCESSORS_ONLN);
   std::string content = FormatGuestCpuinfo(online > 0 ? static_cast<int>(online) : 1);
   if (content.empty()) {
@@ -288,10 +330,35 @@ int OpenatProcCpuinfoForGuest(int dirfd, int flags, mode_t mode) {
   }
   int mem_fd = CreateMemfdOrDie("[guest /proc/cpuinfo]");
   WriteFullyOrDie(mem_fd, content.c_str(), content.size());
-  lseek(mem_fd, 0, 0);
   TRACE("Openat for /proc/cpuinfo: synthesized %zu bytes for %ld online cpu(s)",
         content.size(), online);
-  return mem_fd;
+  return FinishEmulatedProcFd(mem_fd, flags, kEmulatedProcCpuinfo);
+}
+
+// Leptronator: the guest's /proc/self/auxv is its own auxiliary vector (the
+// one guest getauxval reads), not the host process's x86_64 vector. Returns
+// -1 with errno set on failure, or -2 when no guest vector is recorded (the
+// caller then opens the real file).
+int OpenatProcSelfAuxvForGuest(int flags) {
+  size_t words = 0;
+  const uint64_t* auxv = GetGuestAuxv(&words);
+  if (auxv == nullptr) {
+    return -2;
+  }
+  if ((flags & O_ACCMODE) != O_RDONLY) {
+    errno = EACCES;  // procfs auxv is read-only (mode 0400)
+    return -1;
+  }
+  int mem_fd = CreateMemfdOrDie("[guest /proc/self/auxv]");
+  WriteFullyOrDie(mem_fd, auxv, words * sizeof(uint64_t));
+  TRACE("Openat for /proc/self/auxv: served %zu guest auxv words", words);
+  return FinishEmulatedProcFd(mem_fd, flags, kEmulatedProcSelfAuxv);
+}
+
+bool IsProcSelfAuxvAt(int dirfd, const char* path, int flags) {
+  // /proc/thread-self/auxv is the calling task's entry, which has its own inode.
+  return IsSameFileAt(dirfd, path, flags, "/proc/self/auxv") ||
+         IsSameFileAt(dirfd, path, flags, "/proc/thread-self/auxv");
 }
 #endif
 // endregion
@@ -377,11 +444,51 @@ const char* TryRedirectGuestLinker64(const char* path) {
 #endif  // NATIVE_BRIDGE_GUEST_ARCH_ARM64
 // endregion
 
+// region leptronator
+bool TryOpenatEmulatedProcFileForGuest(int dirfd,
+                                       const char* path,
+                                       int host_flags,
+                                       mode_t mode,
+                                       int* result) {
+  if (IsProcSelfMaps(dirfd, path, host_flags)) {
+    *result = OpenatProcSelfMapsForGuest(dirfd, host_flags, mode);
+    return true;
+  }
+#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+  if (IsProcSelfAuxvAt(dirfd, path, host_flags)) {
+    int fd = OpenatProcSelfAuxvForGuest(host_flags);
+    if (fd != -2) {
+      *result = fd;
+      return true;
+    }
+  }
+  // Synthesize /proc/cpuinfo from the guest CPU model and the real online CPU
+  // count. TryTranslateProcCpuinfoPath returns exactly the kGuestCpuinfoPath
+  // sentinel pointer when the path is /proc/cpuinfo.
+  if (TryTranslateProcCpuinfoPath(dirfd, path, host_flags) == kGuestCpuinfoPath) {
+    *result = OpenatProcCpuinfoForGuest(dirfd, host_flags, mode);
+    return true;
+  }
+#endif
+  return false;
+}
+
+const char* GetEmulatedProcFilePath(int fd) {
+  int kind = EmulatedFileDescriptors::GetInstance()->Kind(fd);
+  if (kind < 0 || kind >= static_cast<int>(sizeof(kEmulatedProcPaths) / sizeof(kEmulatedProcPaths[0]))) {
+    return nullptr;
+  }
+  return kEmulatedProcPaths[kind];
+}
+// endregion
+
 int OpenatForGuest(int dirfd, const char* path, int guest_flags, mode_t mode) {
   int host_flags = ToHostOpenFlags(guest_flags);
 
-  if (IsProcSelfMaps(path, host_flags)) {
-    return OpenatProcSelfMapsForGuest(dirfd, host_flags, mode);
+  // Leptronator: /proc/self/maps, /proc/self/auxv and /proc/cpuinfo views.
+  int emulated_fd;
+  if (TryOpenatEmulatedProcFileForGuest(dirfd, path, host_flags, mode, &emulated_fd)) {
+    return emulated_fd;
   }
 
   const char* real_path = nullptr;
@@ -390,7 +497,8 @@ int OpenatForGuest(int dirfd, const char* path, int guest_flags, mode_t mode) {
   }
 
   if (real_path == nullptr) {
-    real_path = TryTranslateProcCpuinfoPath(path, host_flags);
+    // Guests without a synthesised view (riscv64) get the static file.
+    real_path = TryTranslateProcCpuinfoPath(dirfd, path, host_flags);
   }
 
   // region digitalis
@@ -400,15 +508,6 @@ int OpenatForGuest(int dirfd, const char* path, int guest_flags, mode_t mode) {
   }
   if (real_path == nullptr) {
     real_path = TryRedirectGuestLinker64(path);
-  }
-#endif
-
-#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
-  // For the arm64 guest, synthesize /proc/cpuinfo from the real online CPU
-  // count instead of opening the static kGuestCpuinfoPath file. TryTranslate...
-  // returns exactly that sentinel pointer when it matched /proc/cpuinfo.
-  if (real_path == kGuestCpuinfoPath) {
-    return OpenatProcCpuinfoForGuest(dirfd, host_flags, mode);
   }
 #endif
   // endregion

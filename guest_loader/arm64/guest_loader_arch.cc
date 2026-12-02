@@ -23,6 +23,7 @@
 #include "berberis/calling_conventions/calling_conventions_arm64.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_cpu_features_arm64.h"  // Leptronator
+#include "berberis/kernel_api/guest_auxv.h"  // Leptronator
 #include "berberis/kernel_api/exec_emulation.h"  // DemangleGuestEnvp
 
 namespace berberis {
@@ -95,6 +96,9 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
 
   // auxv
   memcpy(curr, auxv, sizeof(auxv));
+  // Leptronator: this process's guest auxiliary vector, served to the guest
+  // as /proc/self/auxv (pointers in it are valid guest addresses here).
+  SetGuestAuxv(curr, sizeof(auxv) / sizeof(auxv[0]));
 
   return guest_sp;
 }
