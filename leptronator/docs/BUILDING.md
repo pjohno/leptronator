@@ -139,6 +139,31 @@ With the payload in an Android 14 rootfs:
 Lepton's smoke APKs and its `tests/runtime/run-apk.sh` harness automate
 these checks.
 
+## Host regression suite
+
+`berberis_arm64_host_tests` is Digitalis's ARM64 suite, built for the
+x86_64 host. It covers:
+- the decoder (an objdump differential over 48,032 encodings);
+- the interpreter, and the lite and heavy JIT tiers;
+- the JIT-versus-interpreter differential fuzzers and tier coverage;
+- kernel API emulation, signal and ucontext layout, and proxy unit tests.
+
+    m berberis_arm64_host_tests
+    frameworks/libs/binary_translation/leptronator/tools/run-host-tests.sh "$PWD" RESULTS_DIR
+
+**Baseline:** 3,795 run, 3,793 pass, 0 fail, 3 disabled upstream. The two
+skips are `FcmpHBailsWithoutF16C` and `FmaxvVecHBailsWithoutF16C`. They
+check the heavy tier's fallback on hosts *without* F16C, so they skip on
+every CPU tested so far (Coffee Lake, Zen 2).
+
+To build for Android 14, the suite is 64-bit host only and uses Route A
+on the host as well: libc++ 18 builds of gtest, gmock and libbase, with
+the static runtime kept out of `.dynsym`.
+
+Host results do not establish device-side correctness. They do not
+exercise bionic, the guest linker, proxies, JNI, signals delivered by a
+real kernel to a guest, or the app process environment.
+
 ## Known limitations
 
 See README.md: no Vulkan or camera proxy for API 34, GLES rendering
