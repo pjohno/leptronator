@@ -111,6 +111,8 @@ cc_library_static {
     ],
     header_libs: [
         "libberberis_guest_abi_arm64_headers",
+        // Leptronator: guest CPU feature model (guest_cpu_features_arm64.h).
+        "libberberis_guest_state_arm64_headers",
     ],
 }
 // endregion

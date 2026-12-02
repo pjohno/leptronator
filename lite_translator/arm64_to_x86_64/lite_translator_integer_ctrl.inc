@@ -725,7 +725,7 @@
       // CTR_EL0: Cache Type Register - constant value matching interpreter.
       Register res = AllocTempReg();
       if (!success()) return no_register;
-      as_.Movq(res, 0x8444c004ULL);
+      as_.Movq(res, arm64::kGuestCtrEl0);
       return res;
     }
     if (sysreg == Decoder::SystemReg::kDczidEl0) {
@@ -733,17 +733,17 @@
       // DZP=1 (DC ZVA prohibited), BS=0. Matches interpreter value.
       Register res = AllocTempReg();
       if (!success()) return no_register;
-      as_.Movq(res, 0x10ULL);
+      as_.Movq(res, arm64::kGuestDczidEl0);
       return res;
     }
     if (sysreg == Decoder::SystemReg::kMidrEl1) {
-      // MIDR_EL1: synthesised Cortex-A53 r0p4 layout. Same value the
-      // interpreter returns; keeping it JIT-resolved avoids a region
+      // MIDR_EL1: the guest CPU identity (guest_cpu_features_arm64.h), the
+      // same value the interpreter returns; keeping it JIT-resolved avoids a region
       // exit on every CPU-detect MRS in hot code (Bionic ifunc
       // resolvers, compression-lib feature probes).
       Register res = AllocTempReg();
       if (!success()) return no_register;
-      as_.Movq(res, 0x410FD034ULL);
+      as_.Movq(res, arm64::kGuestMidr);
       return res;
     }
     Undefined();

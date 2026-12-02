@@ -22,6 +22,7 @@
 #include "berberis/base/bit_util.h"  // AlignDown
 #include "berberis/calling_conventions/calling_conventions_arm64.h"
 #include "berberis/guest_state/guest_addr.h"
+#include "berberis/guest_state/guest_cpu_features_arm64.h"  // Leptronator
 #include "berberis/kernel_api/exec_emulation.h"  // DemangleGuestEnvp
 
 namespace berberis {
@@ -41,24 +42,16 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
                          size_t phdr_count,
                          GuestAddr ehdr_vdso,
                          const uint8_t (*random_bytes)[16]) {
-  // ARM64 AT_HWCAP bits for features we emulate.
-  // See arch/arm64/include/uapi/asm/hwcap.h
-  static constexpr uint64_t kArm64ValueHwcap =
-      (1UL << 0) |   // HWCAP_FP
-      (1UL << 1) |   // HWCAP_ASIMD (NEON)
-      (1UL << 3) |   // HWCAP_AES
-      (1UL << 4) |   // HWCAP_PMULL
-      (1UL << 5) |   // HWCAP_SHA1
-      (1UL << 6) |   // HWCAP_SHA2
-      (1UL << 7) |   // HWCAP_CRC32
-      (1UL << 8);    // HWCAP_ATOMICS (LSE)
+  // Leptronator: AT_HWCAP/AT_HWCAP2 come from the single guest CPU model
+  // (guest_cpu_features_arm64.h), which /proc/cpuinfo and MIDR_EL1 share.
 
   // Bionic linker_main passes AT_EXECFN's string to __libc_shared_globals's
   // init_progname; the riscv64 path also doesn't set it, but providing the
   // executable path here matches what the kernel would set on a real exec().
   const char* execfn = (argc > 0 && argv[0] != nullptr) ? argv[0] : "<guest>";
   const uint64_t auxv[] = {
-      AT_HWCAP,      kArm64ValueHwcap,
+      AT_HWCAP,      arm64::kGuestHwcap,
+      arm64::kAtHwcap2, arm64::kGuestHwcap2,
       AT_RANDOM,     ToGuestAddr(random_bytes),
       AT_SECURE,     false,
       AT_BASE,       linker_base_addr,

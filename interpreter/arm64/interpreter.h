@@ -34,6 +34,7 @@
 #include "berberis/decoder/arm64/semantics_player.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/guest_state/guest_cpu_features_arm64.h"  // Leptronator
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/interpret_helpers.h"
 #include "berberis/runtime_primitives/runtime_library.h"
@@ -548,17 +549,15 @@ class Interpreter {
         // CTR_EL0: Cache Type Register.
         // IminLine=4 (log2 of 16-byte icache line), DminLine=4 (log2 of 16-byte dcache line)
         // L1Ip=3 (PIPT), CWG=4, ERG=4
-        return 0x8444c004ULL;
+        return arm64::kGuestCtrEl0;
       case Decoder::SystemReg::kDczidEl0:
         // DCZID_EL0: Data Cache Zero ID Register.
         // DZP=1 (DC ZVA prohibited), BS=4 (log2 of 64-byte block)
-        return 0x10ULL;  // DZP=1: DC ZVA not available
+        return arm64::kGuestDczidEl0;  // DZP=1: DC ZVA not available
       case Decoder::SystemReg::kMidrEl1:
-        // MIDR_EL1: Main ID Register. Cortex-A53 r0p4 layout.
-        //   Implementer 0x41 ('A' = ARM Ltd)
-        //   Variant 0x0, Architecture 0xF (defined by ID_AA64*_EL1)
-        //   PartNum 0xD03 (Cortex-A53), Revision 0x4
-        return 0x410FD034ULL;
+        // MIDR_EL1: Main ID Register. Leptronator: the single guest CPU
+        // identity (guest_cpu_features_arm64.h), shared with /proc/cpuinfo.
+        return arm64::kGuestMidr;
       case Decoder::SystemReg::kRndr:
       case Decoder::SystemReg::kRndrrs: {
         // RNDR / RNDRRS (FEAT_RNG): return a 64-bit random value and report
@@ -574,7 +573,7 @@ class Interpreter {
       case Decoder::SystemReg::kCntfrqEl0:
         // Counter frequency: 19.2 MHz, the de-facto Android generic-timer rate.
         // CNTVCT/CNTPCT below are scaled to match, so cntvct/cntfrq = seconds.
-        return 19200000ULL;
+        return arm64::kGuestCntfrqEl0;
       case Decoder::SystemReg::kCntvctEl0:
       case Decoder::SystemReg::kCntpctEl0: {
         // Monotonic virtual/physical counter backed by the host steady clock,
@@ -584,7 +583,7 @@ class Interpreter {
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
         return static_cast<Register>(
-            (static_cast<__uint128_t>(ns) * 19200000ULL) / 1000000000ULL);
+            (static_cast<__uint128_t>(ns) * arm64::kGuestCntfrqEl0) / 1000000000ULL);
       }
       default:
         Undefined();

@@ -142,7 +142,10 @@ cc_test_library {
         "berberis_guest_state_defaults",
         "berberis_guest_state_headers_defaults",
     ],
-    srcs: ["arm64/get_cpu_state_test.cc"],
+    srcs: [
+        "arm64/get_cpu_state_test.cc",
+        "arm64/guest_cpu_features_arm64_test.cc", // Leptronator
+    ],
     header_libs: ["libberberis_guest_state_arm64_headers"],
     export_header_lib_headers: ["libberberis_guest_state_arm64_headers"],
 }

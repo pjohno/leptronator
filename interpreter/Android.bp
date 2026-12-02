@@ -137,6 +137,7 @@ cc_test_library {
     srcs: [
         "arm64/interpreter_memory_semantics_test.cc",
         "arm64/interpreter_only_families_test.cc",
+        "arm64/interpreter_advertised_features_test.cc", // Leptronator
     ],
     header_libs: [
         "berberis_test_utils_headers",
