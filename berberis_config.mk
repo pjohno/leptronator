@@ -87,11 +87,15 @@ BERBERIS_PRODUCT_PACKAGES_ARM64_TO_X86_64 := \
     berberis_program_runner_binfmt_misc_arm64 \
     berberis_program_runner_arm64 \
     libberberis_arm64 \
-    libgui_digitalis_guest_stub.native_bridge
+    libgui_digitalis_guest_stub.native_bridge \
+    cpuinfo.arm64.txt
 
 BERBERIS_PRODUCT_PACKAGES_ARM64_TO_X86_64 += $(NATIVE_BRIDGE_PRODUCT_PACKAGES)
 
+# Leptronator: cpuinfo.arm64.txt (libnativebridge's /proc/cpuinfo for apps)
+# is generated from the guest CPU model, see leptronator/cpuinfo.
 BERBERIS_DISTRIBUTION_ARTIFACTS_ARM64 := \
+    system/etc/cpuinfo.arm64.txt \
     system/bin/arm64/app_process64 \
     system/bin/arm64/linker64 \
     system/bin/berberis_program_runner_binfmt_misc_arm64 \
