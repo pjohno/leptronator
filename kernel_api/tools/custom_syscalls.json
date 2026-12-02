@@ -55,10 +55,20 @@
   "__NR_close": {
     "custom_reason": "/proc/self/maps emulation"
   },
+  "__NR_close_range": {
+    "arm64": {
+      "custom_reason": "host fdsan-owner-aware emulation"
+    }
+  },
   "__NR_connect": {
     "x86": {
       "custom_reason": "socketcall",
       "socketcall": "3"
+    }
+  },
+  "__NR_dup3": {
+    "arm64": {
+      "custom_reason": "host fdsan-owner-aware emulation"
     }
   },
   "__NR_execve": {
