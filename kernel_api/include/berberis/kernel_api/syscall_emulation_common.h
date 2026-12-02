@@ -23,6 +23,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>  // Leptronator: openat2
+#include <cstring>  // Leptronator: openat2
 
 // region digitalis
 #if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64) && defined(__ANDROID__)
@@ -204,12 +206,14 @@ inline long RunGuestSyscall___NR_fstat(long arg_1, long arg_2) {
   // the syscall will expect `struct stat`
   struct stat host_stat;
   long result;
-  if (IsFileDescriptorEmulatedProcSelfMaps(arg_1)) {
-    TRACE("Emulating fstat for /proc/self/maps");
+  // Leptronator: any synthesised procfs view (maps, auxv, cpuinfo) reports
+  // the stat of the procfs file it stands for.
+  if (const char* proc_path = GetEmulatedProcFilePath(arg_1)) {
+    TRACE("Emulating fstat for %s", proc_path);
 #if defined(__LP64__)
-    result = syscall(__NR_newfstatat, AT_FDCWD, "/proc/self/maps", &host_stat, 0);
+    result = syscall(__NR_newfstatat, AT_FDCWD, proc_path, &host_stat, 0);
 #else
-    result = syscall(__NR_fstatat64, AT_FDCWD, "/proc/self/maps", &host_stat, 0);
+    result = syscall(__NR_fstatat64, AT_FDCWD, proc_path, &host_stat, 0);
 #endif
   } else {
     result = syscall(__NR_fstat, arg_1, &host_stat);
@@ -229,12 +233,12 @@ inline long RunGuestSyscall___NR_fstatfs(long arg_1, long arg_2) {
   errno = ENOSYS;
   return -1;
 #else
-  if (IsFileDescriptorEmulatedProcSelfMaps(arg_1)) {
-    TRACE("Emulating fstatfs for /proc/self/maps");
+  if (const char* proc_path = GetEmulatedProcFilePath(arg_1)) {
+    TRACE("Emulating fstatfs for %s", proc_path);
     // arg_2 (struct statfs*) has kernel expected layout, which is different from
     // what libc may expect. E.g. this happens for 32-bit bionic where the library call
     // expects struct statfs64. Thus ensure we invoke syscall, not library call.
-    return syscall(__NR_statfs, "/proc/self/maps", arg_2);
+    return syscall(__NR_statfs, proc_path, arg_2);
   }
   return syscall(__NR_fstatfs, arg_1, arg_2);
 #endif
@@ -243,6 +247,58 @@ inline long RunGuestSyscall___NR_fstatfs(long arg_1, long arg_2) {
 inline long RunGuestSyscall___NR_fcntl(long arg_1, long arg_2, long arg_3) {
   return GuestFcntl(arg_1, arg_2, arg_3);
 }
+
+// region leptronator
+#ifndef __NR_openat2
+#define __NR_openat2 437  // same number on x86, x86_64, arm64 and riscv64
+#endif
+// openat2(dirfd, path, struct open_how*, size). open_how is three u64 fields on
+// every architecture, but the O_* values in open_how.flags differ between the
+// guest and the host (see ToHostOpenFlags), so translate them, and serve the
+// same synthesised procfs views as openat. Unknown trailing bytes (size >
+// sizeof(open_how)) are passed to the kernel unchanged for it to validate.
+inline long RunGuestSyscall___NR_openat2(long arg_1, long arg_2, long arg_3, long arg_4) {
+#ifdef __aarch64__
+  UNUSED(arg_1, arg_2, arg_3, arg_4);
+  TRACE("unimplemented syscall __NR_openat2");
+  errno = ENOSYS;
+  return -1;
+#else
+  struct GuestOpenHow {
+    uint64_t flags;
+    uint64_t mode;
+    uint64_t resolve;
+  };
+  constexpr size_t kOpenHowSize = sizeof(GuestOpenHow);  // OPEN_HOW_SIZE_VER0
+  const auto* guest_how = bit_cast<const uint8_t*>(arg_3);
+  size_t size = static_cast<size_t>(arg_4);
+  if (guest_how == nullptr || size < kOpenHowSize || size > 4096) {
+    // Let the kernel report EFAULT/EINVAL/E2BIG exactly as it would.
+    return syscall(__NR_openat2, arg_1, arg_2, arg_3, arg_4);
+  }
+  uint8_t host_how[4096];
+  memcpy(host_how, guest_how, size);
+  GuestOpenHow how;
+  memcpy(&how, host_how, kOpenHowSize);
+  // Only the low 32 bits are O_* flags; higher bits are invalid and are left
+  // for the kernel to reject.
+  uint64_t host_flags = (how.flags & ~uint64_t{0xffffffff}) |
+                        static_cast<uint32_t>(ToHostOpenFlags(static_cast<int>(how.flags)));
+  memcpy(host_how, &host_flags, sizeof(host_flags));
+  if (how.resolve == 0 && size == kOpenHowSize) {
+    int fd;
+    if (TryOpenatEmulatedProcFileForGuest(static_cast<int>(arg_1),
+                                          bit_cast<const char*>(arg_2),
+                                          static_cast<int>(host_flags),
+                                          static_cast<mode_t>(how.mode),
+                                          &fd)) {
+      return fd;
+    }
+  }
+  return syscall(__NR_openat2, arg_1, arg_2, host_how, size);
+#endif
+}
+// endregion
 
 inline long RunGuestSyscall___NR_openat(long arg_1, long arg_2, long arg_3, long arg_4) {
   // TODO(b/346604197): Enable on arm64 once guest_os_primitives is ported.

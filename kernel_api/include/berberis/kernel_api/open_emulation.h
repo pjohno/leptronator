@@ -40,6 +40,20 @@ int OpenForGuest(const char* pathname, int flags, mode_t mode);
 bool IsFileDescriptorEmulatedProcSelfMaps(int fd);
 void CloseEmulatedProcSelfMapsFileDescriptor(int fd);
 
+// region leptronator
+// If `path` (relative to `dirfd`) names a procfs file the guest sees a
+// synthesised view of (/proc/self/maps; for arm64 guests also /proc/self/auxv
+// and /proc/cpuinfo), opens that view, stores the fd (or -1 with errno) in
+// *result and returns true. `host_flags` are already translated.
+bool TryOpenatEmulatedProcFileForGuest(int dirfd,
+                                       const char* path,
+                                       int host_flags,
+                                       mode_t mode,
+                                       int* result);
+// The procfs path an emulated fd stands for (for fstat/fstatfs), or nullptr.
+const char* GetEmulatedProcFilePath(int fd);
+// endregion
+
 extern const char* kGuestCpuinfoPath;
 
 // region digitalis

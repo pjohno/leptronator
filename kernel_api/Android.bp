@@ -140,6 +140,7 @@ cc_library_static {
         x86_64: {
             srcs: [
                 "arm64/open_emulation.cc",
+                "guest_auxv.cc", // Leptronator: guest /proc/self/auxv
                 "open_emulation.cc",
                 "runtime_bridge.cc",
                 "sigevent_emulation.cc",
@@ -178,6 +179,7 @@ cc_test_library {
     defaults: ["berberis_test_library_defaults_64"],
     srcs: [
         "arm64/futex_eintr_test.cc",
+        "arm64/guest_cpu_views_test.cc", // Leptronator
         "arm64/mmap_bss_zero_test.cc",
         "arm64/seccomp_neuter_test.cc",
     ],
