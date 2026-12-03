@@ -236,12 +236,27 @@ change carry a notice after their original licence header: "Modified by The
 Leptronator contributors for Android 14 (API 34)". Files changed by the
 adapted Teto commits also name Teto. This applies in both repositories. The
 notices were added on 2026-12-02 and completed on 2026-12-03 for files
-changed after that. The one exception is the generated
-`kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h`, which has no
-licence header (see unlicensed-files.txt) and would lose an added comment
-when regenerated. Some Android 14 build changes are also marked inline with
-`Leptronator A14:` comments. Upstream copyright notices are unchanged. The
+changed after that. There are two exceptions:
+- `kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h` is
+  generated, has no licence header (see unlicensed-files.txt) and would
+  lose an added comment when regenerated;
+- `kernel_api/tools/custom_syscalls.json` is JSON, which cannot hold a
+  comment.
+
+The Git history records the changes to both. Some Android 14 build
+changes are also marked inline with `Leptronator A14:` comments. Upstream
+copyright notices are unchanged. The top-level `README.md` is our own; the
 original Berberis README is preserved unmodified as `README.berberis.md`.
+
+**Earlier revisions:** both repositories keep their full history,
+including the `archive/pre-authorship-2026-12-03/*` tags. In revisions
+before the notice commits (2026-12-02 for some files, 2026-12-03 for the
+rest), some modified upstream files have no per-file modification notice.
+Those revisions keep every upstream licence header, and the Git history
+records exactly which files were changed, by whom and when. They are kept
+for provenance and for reproducing earlier builds. The fully noticed source
+is the current `main` and the revisions Lepton pins from 2026-12-03 onward;
+redistribute those rather than an older revision.
 
 **History and refs scan:**
 - Scope: all commits reachable from every branch on GitHub (`main`,
