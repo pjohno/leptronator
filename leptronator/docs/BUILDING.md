@@ -166,6 +166,7 @@ real kernel to a guest, or the app process environment.
 
 ## Known limitations
 
-See README.md: no Vulkan or camera proxy for API 34, GLES rendering
-untested, no ARM64 `/proc/cpuinfo`, and only a small instruction-correctness
-check so far.
+See [README.md](../../README.md#current-limitations): no camera2 NDK proxy for
+API 34, no NNAPI proxy where the image lacks `libneuralnetworks.so`, Vulkan
+capped at 1.3 in the guest, a conservative CPU feature set, and testing so
+far limited to the apps and fixtures listed there.

@@ -231,10 +231,15 @@ indexes them:
 - GoogleTest (BSD-3-Clause);
 - the MIT grant for the audit scripts.
 
-**Modification notices (Apache-2.0 §4(b)):** every upstream file our
-commits change carries a notice after its original licence header: "Modified
-by The Leptronator contributors for Android 14 (API 34)". This applies in
-both repositories. Each change is also marked inline with
+**Modification notices (Apache-2.0 §4(b)):** upstream files our commits
+change carry a notice after their original licence header: "Modified by The
+Leptronator contributors for Android 14 (API 34)". Files changed by the
+adapted Teto commits also name Teto. This applies in both repositories. The
+notices were added on 2026-12-02 and completed on 2026-12-03 for files
+changed after that. The one exception is the generated
+`kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h`, which has no
+licence header (see unlicensed-files.txt) and would lose an added comment
+when regenerated. Some Android 14 build changes are also marked inline with
 `Leptronator A14:` comments. Upstream copyright notices are unchanged. The
 original Berberis README is preserved unmodified as `README.berberis.md`.
 
@@ -281,6 +286,28 @@ Beyond the public upstream history, it adds only our commits; none of them
 contains credentials, local paths, host names, private addresses, personal
 e-mail addresses or binary files, and no test material that cannot be
 redistributed.
+
+## Publication audit (2026-12-03)
+
+Both repositories were audited again before publication, after the
+authorship correction. The audit covered every branch and every
+`archive/pre-authorship-2026-12-03/*` tag, because all of them become
+public together:
+- **Secret scanning:** gitleaks found no findings in the full history of
+  either repository. A targeted scan of every line our commits add also
+  looked for private addresses, host names, local paths, e-mail addresses,
+  SSH configuration and APK sources. It found only the documentation of
+  the authorship correction and of this review.
+- **Content:** our commits add no binary files and no test material that
+  cannot be redistributed. No revision contains CI workflows, submodules or
+  Git LFS content.
+- **Licence headers:** every new source file carries an SPDX identifier,
+  and the missing modification notices were added (see above).
+- **Pins:** every translator revision recorded in a Lepton payload's
+  provenance is reachable from a branch or archive tag.
+
+The uncertainty about the Digitalis files without individual headers, as
+recorded above, is unchanged.
 
 ## Our modifications
 

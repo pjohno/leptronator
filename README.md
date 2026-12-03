@@ -1,135 +1,180 @@
 # Leptronator
 
-Leptronator is an experimental ARM64-to-x86_64 binary translator for
-Android. It lets an x86_64 Android system run apps that ship only ARM64
-(`arm64-v8a`) native code, by loading as the system's native bridge
+Leptronator is an open-source ARM64-to-x86_64 native bridge for Android.
+It lets an x86_64 Android 14 system run apps that ship only ARM64
+(`arm64-v8a`) native code. Android loads it as the system's native bridge
 (`libberberis_arm64.so`).
 
-It is an independent derivative of
-[Digitalis](https://github.com/DigitalisX64/platform_frameworks_libs_binary_translation),
+It is based on [Digitalis](https://github.com/DigitalisX64/platform_frameworks_libs_binary_translation),
 which adds an ARM64 guest to
-[AOSP Berberis](https://android.googlesource.com/platform/frameworks/libs/binary_translation).
-It is not an official Google, Valve or Digitalis project, and it is not
-affiliated with, endorsed by or certified by any of them.
+[AOSP Berberis](https://android.googlesource.com/platform/frameworks/libs/binary_translation),
+and is adapted for [Lepton](https://github.com/pjohno/lepton-x86_64) and
+Android 14. It is not an official Google, Valve or Digitalis project, and
+it is not affiliated with, endorsed by or certified by any of them.
 
-**Status: experimental.** Not production-ready. See "Current limitations".
+**Status: experimental.** It runs the tested apps and test suites listed
+below. It is not a general ARM64 compatibility layer, and many apps have
+never been tried.
 
-## Relationship to Digitalis and Berberis
+## Lineage
 
-- **Berberis** (AOSP, Apache-2.0) is Google's binary translation framework
-  for running riscv64 Android code on x86_64.
+- **Berberis** (AOSP, Apache-2.0) is Google's binary translation framework.
 - **Digitalis** builds on Berberis and adds an ARM64 frontend: decoder,
-  interpreter, lite translator, heavy optimiser, ARM64 guest ABI, and
+  interpreter, lite translator, heavy optimiser, ARM64 guest ABI and
   translator-side proxies for Android APIs. It targets Android 16 and 17.
 - **Leptronator** is Digitalis `android16` at
   `246557a31ba5ba055b897d377fb8ced8afbcb5be`, with its full Git history,
-  plus a small set of commits that build it inside an **Android 14**
-  (API 34) tree. Translation-engine source is unchanged so far. Internal
-  names (`berberis`, `libberberis_*`) are kept on purpose so that the
-  divergence from Digitalis stays small and easy to review.
+  plus our commits on top. Internal names (`berberis`, `libberberis_*`)
+  are kept on purpose, so that the divergence from Digitalis stays small
+  and easy to review.
 
-The guest-side support libraries (guest linker, guest bionic, proxy
-generators) come from the companion repository
-[platform_frameworks_libs_native_bridge_support](https://github.com/pjohno/platform_frameworks_libs_native_bridge_support),
-which is AOSP's project of that name plus Android 14 patches.
+Our changes are `git log 246557a31ba5ba055b897d377fb8ced8afbcb5be..main`.
+They fall into four groups:
 
-## Why Android 14
+- **Android 14 build.** The translator builds inside an Android 14
+  (`android-14.0.0_r75`) tree. Route A links a translator-private static
+  libc++ 18 (from the tree's `clang-r510928` toolchain) and keeps its
+  symbols out of the dynamic symbol table, so no platform library is
+  replaced. The host test suite builds for the 64-bit host.
+- **Guest-visible behaviour.** A single ARM64 CPU model drives AT_HWCAP,
+  the guest `/proc/self/auxv` and `/proc/cpuinfo`, a generated
+  `/system/etc/cpuinfo.arm64.txt` and the emulated ID registers. Other
+  changes: dirfd-aware procfs views and `openat2`, the AT_RANDOM bytes kept
+  on the guest stack, and wrapping of guest function pointers passed to
+  `RegisterNatives` on Android 14.
+- **Changes adapted from [Teto](https://github.com/denialwm/teto)** by
+  Doctor Logix, who remains their author: FPCR rounding and FP16 handling,
+  ARM64 breakpoint (`BRK`/`SIGTRAP`) and ptrace register sets, and an
+  opt-in policy for large anonymous memory reservations, off by default.
+- **Diagnostics and audits.** Host backtraces for fatal signals, payload
+  C++ ABI and ELF dependency audits, a Soong reference check and a host
+  test runner (`leptronator/tools/`).
 
-Leptronator exists for [Lepton](https://github.com/pjohno/lepton-x86_64),
-which runs Android apps in containers on x86_64 Linux PCs and the Steam
-Deck. Lepton's Android image is Android 14 (`android-14.0.0_r75`). Digitalis
-expects Android 16 platform libraries, so its published binaries cannot be
-loaded there. Leptronator builds the translator against the Android 14
-platform instead of transplanting Android 16 components into it.
+The companion repository
+[platform_frameworks_libs_native_bridge_support](https://github.com/pjohno/platform_frameworks_libs_native_bridge_support)
+provides the ARM64 guest side: the guest linker, guest bionic, the guest
+halves of proxied libraries (including Vulkan) and the proxy generators.
 
-Lepton consumes pinned, tested revisions of this repository. Lepton owns the
-product configuration, payload injection, images and end-to-end testing;
-this repository owns the translator.
+## Relationship to Lepton
 
-## What is in this repository
+[Lepton](https://github.com/pjohno/lepton-x86_64) runs Android 14 apps in
+containers on x86_64 Linux PCs and the Steam Deck. Its build fetches exact,
+tested commits of this repository and of native_bridge_support (pinned by
+full hash in Lepton's `image-14/leptronator/sources.lock`), compiles them
+in its Android 14 tree, audits the result and installs it as the bundle's
+native bridge.
 
-| Path | What |
-|---|---|
-| everything except `leptronator/` | Digitalis/Berberis translator source (upstream history) |
-| `leptronator/cxx18/` | Route A: translator-private static libc++ 18 modules, with `libbase` and `libziparchive` rebuilt against it |
-| `leptronator_hide_cxx_runtime.map` | Version script that keeps libc++ symbols out of the translator's dynamic symbol table |
-| `leptronator/tools/` | Payload C++ ABI audit, ELF dependency audit, Soong reference check |
-| `leptronator/docs/` | Build and integration guide, provenance record |
+Ownership is split this way:
+- Translator engine, JIT, CPU model, syscalls, signals, memory and
+  translator-side proxies: this repository.
+- Guest bionic, guest linker, proxy generation and native bridge product
+  packages: native_bridge_support.
+- Product configuration, payload collection and injection, images,
+  bundles and end-to-end tests: Lepton.
 
-Our changes are separate commits on top of the Digitalis revision:
-`git log 246557a31ba5ba055b897d377fb8ced8afbcb5be..main`.
+## Supported platform
 
-## Building and testing
+- Android 14 (API 34), `android-14.0.0_r75`, x86_64. Only Lepton's tree
+  has been tested; a stock r75 tree should behave the same.
+- Guest: 64-bit ARM (`arm64-v8a`) apps. 32-bit ARM (`armeabi-v7a`) is
+  not supported.
+- Host CPU: x86_64. The tested CPUs are listed below. The heavy tier uses
+  F16C when the host has it.
 
-Leptronator is built inside an Android 14 AOSP tree, checked out at
-`frameworks/libs/binary_translation`, with the companion
-`native_bridge_support` repository at `frameworks/libs/native_bridge_support`.
-It needs the tree's own `clang-r510928` (clang 18) prebuilt. See
-[leptronator/docs/BUILDING.md](leptronator/docs/BUILDING.md) for revisions,
-product configuration, module targets, payload contents, audits and basic
-runtime checks.
+## Graphics
 
-## Tested so far
+- **OpenGL ES:** guest `libEGL`/`libGLESv*` calls are forwarded to the host
+  drivers. Tested with ES 3.0+ pixel-readback fixtures, Unity games and
+  SuperTuxKart (ES 3.2 through ANGLE).
+- **Vulkan:** guest `libvulkan` calls are forwarded through generated
+  proxies. The guest sees at most Vulkan 1.3. Tested with a fixture that
+  covers instance and device creation, function lookup, `pNext` chains,
+  surfaces and swapchains, shader rendering, pixel readback,
+  synchronisation and presentation, and with SuperTuxKart's Vulkan
+  renderer. Not every Vulkan command or extension has been exercised.
 
-On the x86_64 host: `berberis_arm64_host_tests` passes in full (see
-[BUILDING.md](leptronator/docs/BUILDING.md#host-regression-suite)).
+## Tested
 
-On Android:
+Host: `berberis_arm64_host_tests`, Digitalis's ARM64 suite (decoder,
+interpreter, both JIT tiers, differential fuzzers, kernel API emulation),
+passes on all three machines below. See
+[BUILDING.md](leptronator/docs/BUILDING.md#host-regression-suite) for the
+known skips.
 
-One test: an ARM64-only JNI smoke-test APK (no `DT_NEEDED`; `rbit`, `umulh`,
-`clz` and NEON `cnt`/`addv`). It made 800,054 calls and compared every result
-with Java. The translator was loaded through the native bridge in an
-isolated Lepton container. ARM64 JNI execution has passed on:
+On Android 14 in Lepton:
 
-| CPU | GPU and driver present |
-|---|---|
-| Intel Core i7-8700 (Coffee Lake) | AMD RX 6700 XT, Mesa RADV |
-| Intel Core i5-9500 (Coffee Lake) | Intel UHD 630, Mesa ANV |
-| AMD Zen 2 (Steam Deck) | AMD Van Gogh, Mesa RADV |
+| Machine | CPU | GPU and driver |
+|---|---|---|
+| Desktop PC | Intel Core i7-8700 | AMD Radeon RX 6700 XT, Mesa RADV |
+| Desktop PC | Intel Core i5-9500 | Intel UHD Graphics 630, Mesa ANV |
+| Steam Deck | AMD Zen 2 (Van Gogh APU) | AMD Van Gogh, Mesa RADV |
 
-The smoke test does no rendering. The GPUs were present, but graphics
-through the translator has **not** been tested.
+On all three, the test fixtures pass: ARM64 JNI arithmetic and NEON
+checks against Java results, CPU checks (JNI registration and callbacks,
+FPCR, NaN and subnormals, atomics, TLS, `SIGTRAP`/`BRK`, virtual memory,
+dynamic loading), a Go runtime probe, and the GLES and Vulkan pixel
+fixtures. Games:
+- SuperTuxKart 1.5 (GLES and Vulkan) on the RX 6700 XT;
+- with Google Play Services:
+  - Crossy Road reached gameplay on the Steam Deck and on the RX 6700 XT PC;
+  - Subway Surfers reached gameplay on the Steam Deck, and passed its age
+    check and relaunched on the RX 6700 XT PC.
+
+The comparison runs against Google's NDK translator found similar frame
+rates in SuperTuxKart, in one run per mode. That is not enough to claim a
+performance difference in either direction.
 
 ## Current limitations
 
-- Experimental. Instruction-level correctness is covered by Digitalis's
-  host regression suite, which passes in full on Android 14 builds (3,793
-  tests: decoder, interpreter, both JIT tiers, differential fuzzers).
-  Device-side correctness has only been checked by a small JNI smoke test.
-  Floating-point modes, threads, signals and memory behaviour inside
-  Android are still being tested.
-- **Vulkan:** the `libvulkan` proxy does not yet build for API 34 (its
-  tables reference Vulkan 1.4 entry points) and is not shipped.
-- **OpenGL ES:** basic rendering is verified, but nothing beyond it. An
-  ARM64 test app checks EGL, ES 3.0 contexts, shaders, buffers, textures,
-  FBOs, window surfaces and repeated context create/destroy, all with exact
-  readback of the rendered pixels and a screenshot of the displayed output.
-  It passed on all three machines below. No games or complex GLES apps have
-  been tested.
-- **Camera:** the `libcamera2ndk` proxy uses Android 16 APIs; not shipped.
-- **NNAPI:** the proxy is not shipped where the host has no
-  `libneuralnetworks.so` (as on Lepton).
-- Digitalis's `libgui` guest stub returns success without doing anything,
-  so it is not shipped.
-- **CPU features:** reported conservatively from one model: fp, asimd,
-  aes, pmull, sha1, sha2, crc32 and atomics, on a Cortex-A55 identity.
-  `getauxval`, `/proc/self/auxv`, `/proc/cpuinfo` and MIDR_EL1 agree.
-  FP16, dot product, RDM, LRCPC and the CPUID register interface are not
+- Experimental: only the apps above have been tested. Other apps may fail
+  to start, misbehave or crash.
+- Not shipped in Lepton payloads:
+  - the camera2 NDK proxy, which needs Android 16 APIs;
+  - the NNAPI proxy, because Lepton's image has no `libneuralnetworks.so`;
+  - Digitalis's guest `libgui` stub, which reports success without doing
+    anything.
+- CPU features are reported conservatively from one model (Cortex-A55
+  identity): fp, asimd, aes, pmull, sha1, sha2, crc32 and atomics. FP16,
+  dot product, RDM, LRCPC and the CPUID register interface are not
   advertised yet.
-- No compatibility claims for games or other apps. Performance has not
-  been compared with other translators.
+- Vulkan is capped at 1.3 in the guest, with the coverage described above.
+- Performance has been measured only in small samples, and there is no
+  sustained benchmarking yet.
+
+## Building
+
+Leptronator is built with Soong inside an Android 14 tree, at
+`frameworks/libs/binary_translation`, with native_bridge_support at
+`frameworks/libs/native_bridge_support`. It needs the tree's
+`clang-r510928` (clang 18) prebuilt. See
+[leptronator/docs/BUILDING.md](leptronator/docs/BUILDING.md).
+
+To build it as part of a Lepton bundle, follow Lepton's `BUILDING.md`. The
+Lepton build fetches both repositories anonymously from their canonical
+HTTPS URLs.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Licensing and attribution
 
 Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-Separately licensed and third-party material (MIT audit scripts, and
-open-source code fragments in upstream tests) is listed in
-[LICENSES/](LICENSES/README.md) with full licence texts.
-- Berberis source keeps its AOSP copyright notices.
-- Digitalis-added source carries Digitalis's notices.
+Separately licensed and third-party material, such as the MIT audit scripts
+and open-source code fragments in upstream tests, is listed with full
+licence texts in [LICENSES/](LICENSES/README.md).
+- Berberis source keeps its AOSP copyright notices, and Digitalis-added
+  source keeps Digitalis's notices.
+- Upstream files that we changed carry a modification notice after their
+  licence header.
 - Original authorship is preserved in the Git history.
 - [leptronator/docs/PROVENANCE.md](leptronator/docs/PROVENANCE.md) records
-  the licensing evidence and the files that have no individual header.
+  the licensing evidence, including the Digitalis files that have no
+  individual licence header.
+
+Our commits are by the project maintainer (`pjohno`) and were developed
+with AI assistance (Anthropic's Claude). [HISTORY.md](leptronator/docs/HISTORY.md)
+records the 2026-12-03 authorship correction.
 
 The original Berberis README is kept as [README.berberis.md](README.berberis.md).
 
