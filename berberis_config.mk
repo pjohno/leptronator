@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+# Modified by The Leptronator contributors for Android 14 (API 34); see the Git history for the changes.
+#
 
 # This file defines:
 #   BERBERIS_PRODUCT_PACKAGES_RISCV64_TO_X86_64 - list of main product packages for riscv64 to

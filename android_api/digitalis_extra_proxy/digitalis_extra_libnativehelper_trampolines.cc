@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by The Leptronator contributors for Android 14 (API 34); see the Git history for the changes.
  */
 
 // Digitalis-side extra trampolines for libnativehelper JNI-helper symbols the
