@@ -76,6 +76,13 @@ also not an explicit grant. **Open point:** before public distribution,
 ask the Digitalis maintainers to add headers or a top-level LICENSE, or
 to confirm Apache-2.0 in writing. Nobody has contacted upstream yet.
 
+**Maintainer decision (2026-12-03):** the maintainer accepts the working
+assessment that Digitalis is distributed under Apache-2.0, and Lepton's
+payload records now state that licensing in place of the earlier
+"not for distribution" marker. The uncertainty about these 27 files is
+recorded here and remains; accepting the assessment does not by itself
+authorise public distribution.
+
 ## Specific third-party provenance concerns
 
 - **Statically linked runtime in binary builds:**
@@ -91,11 +98,14 @@ to confirm Apache-2.0 in writing. Nobody has contacted upstream yet.
 - **Teto** (https://github.com/denialwm/teto) is Apache-2.0 and its
   [NOTICE](TETO-NOTICE) names AOSP, utzcoz and the Droidloom authors.
   The consolidated alpha incorporates three patches by Doctor Logix:
-  opt-in anonymous mapping reservations (`3ba3e754` / `a280533b`),
-  FPCR rounding and FP16 (`6af0d88d` / `761a2425`), and BRK/SIGTRAP
-  and ptrace metadata (`558c400f` / `10477541`). The first revision is
+  opt-in anonymous mapping reservations (`3ba3e754` / `0eef33cd`),
+  FPCR rounding and FP16 (`6af0d88d` / `325e0ade`), and BRK/SIGTRAP
+  and ptrace metadata (`558c400f` / `c8621fb0`). The first revision is
   the original Teto commit and the second is the adapted Leptronator
-  commit on the combined baseline. The reservation policy stays opt-in.
+  commit on the combined baseline; the adapted commits keep Doctor Logix
+  as author. Before the authorship correction of 2026-12-03 the adapted
+  commits were `a280533b`, `761a2425` and `10477541` (see
+  [HISTORY.md](HISTORY.md)). The reservation policy stays opt-in.
   The included Teto NOTICE is from `160990282901f3cbfa9afcbb740efa00a0d5c88f`.
 - **Prism** is proprietary and reference-only. No Prism source, patches,
   scripts or binaries are in this repository.
@@ -236,8 +246,10 @@ original Berberis README is preserved unmodified as `README.berberis.md`.
   only matches were the syscall name `memfd_secret`.
 - Personal and machine-specific data: none found (private IP addresses,
   local paths, host names, user names, e-mail addresses).
-- Commit identity: all our commits use the repository-local identity
-  `Claude Development <claude-dev@users.noreply.invalid>`.
+- Commit identity: at the time of this review all our commits used the
+  development identity `Claude Development <claude-dev@users.noreply.invalid>`.
+  They were re-recorded with the maintainer identity on 2026-12-03 (see
+  "Authorship correction" below).
 - Binaries: the only binaries in history are AOSP Berberis's
   `tiny_loader/tests/files/*/libtinytest*.so` test fixtures, which come
   from upstream AOSP.
@@ -253,11 +265,32 @@ inspected, because that needs account credentials, which we do not use.
 - We cannot independently verify which binaries the decoder corpus was
   harvested from. The commit message's own description is recorded above.
 
+## Authorship correction (2026-12-03)
+
+With the maintainer's explicit approval, the commits made during our own
+development were re-recorded with the maintainer identity
+`pjohno <pjohno@proton.me>` in place of the development identity. Trees,
+messages and dates are unchanged, upstream history is untouched, and the
+adapted Teto commits keep Doctor Logix as author. The original revisions
+stay fetchable through the `archive/pre-authorship-2026-12-03/*` tags,
+because existing bundles record their hashes. [HISTORY.md](HISTORY.md)
+lists every original and corrected commit.
+
+Before the tags were pushed, their reachable history was checked again.
+Beyond the public upstream history, it adds only our commits; none of them
+contains credentials, local paths, host names, private addresses, personal
+e-mail addresses or binary files, and no test material that cannot be
+redistributed.
+
 ## Our modifications
 
 Our changes are the commits after `246557a3` on `main`, each an ordinary
-reviewable commit by the repository-local identity "Claude Development".
-They are attributed collectively to "The Leptronator contributors" and
+reviewable commit by the project maintainer (`pjohno`). They were developed
+with AI assistance (Anthropic's Claude); most commits acknowledge this in a
+`Co-Authored-By` trailer, and [HISTORY.md](HISTORY.md) lists the AI-assisted
+commits whose original messages lack it. The adapted Teto commits are
+authored by Doctor Logix.
+Our changes are attributed collectively to "The Leptronator contributors" and
 licensed under Apache-2.0, except `leptronator/tools/*.py` (MIT). No
 copyright ownership is asserted on our behalf in source headers, and
 upstream notices are unchanged.
