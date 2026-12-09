@@ -41,7 +41,10 @@
 // GL_ANGLE_request_extension, GL_ANGLE_shader_pixel_local_storage,
 // GL_CHROMIUM_copy_texture, GL_CHROMIUM_bind_uniform_location,
 // GL_ANGLE_memory_object_flags, GL_ANGLE_vulkan_image, GL_ANGLE_blob_cache,
-// EGL_KHR_debug, EGL_CHROMIUM_sync_control, and friends). Probed procs of
+// EGL_KHR_debug, EGL_CHROMIUM_sync_control, and friends).
+// It also fills two single-function gaps in standard extensions ANGLE
+// advertises to every app: GL_EXT_disjoint_timer_query (glGetInteger64vEXT)
+// and GL_QCOM_shading_rate (glShadingRateQCOM). Probed procs of
 // extensions ANGLE never advertises on Android (D3D stream textures, Metal
 // shared events, macOS GPU-power switching, external contexts) are deliberately
 // NOT covered: the upstream NULL stays correct and unreachable for them.
@@ -262,6 +265,14 @@ constexpr AngleProc kAngleProcs[] = {
     {"glMultiDrawElementsInstancedANGLE",
      WrapAs<void (*)(GLenum_t, const void*, GLenum_t, const void*, const void*,
                      GLsizei_t)>},
+
+    // Standard extensions ANGLE advertises whose upstream table lacks one
+    // entry point. Without these, an app that sees the extension and probes
+    // the function gets NULL and jumps to address 0.
+    // GL_EXT_disjoint_timer_query: same prototype as core glGetInteger64v.
+    {"glGetInteger64vEXT", WrapAs<void (*)(GLenum_t, void*)>},
+    // GL_QCOM_shading_rate (variable-rate shading on the Vulkan backend).
+    {"glShadingRateQCOM", WrapAs<void (*)(GLenum_t)>},
 
     // GL_ANGLE_polygon_mode / GL_ANGLE_request_extension
     {"glPolygonModeANGLE", WrapAs<void (*)(GLenum_t, GLenum_t)>},
