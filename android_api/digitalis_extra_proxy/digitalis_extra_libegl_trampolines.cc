@@ -32,9 +32,9 @@
 // Chromium GPU process dies in a loop until the browser aborts with "Timed out
 // waiting for GPU channel" (observed as the Helium crash on any heavy page).
 //
-// The override chains to the upstream trampoline first (keeping its several
-// hundred core-GL wrappers), and only when upstream returned NULL for a
-// host-present proc does it consult the table below. The table is demand-driven:
+// The override answers procs in the table below itself (upstream has no
+// wrapper for any of them) and chains to the upstream trampoline for every
+// other proc, keeping its several hundred core-GL wrappers. The table is demand-driven:
 // it covers exactly the procs a Chromium 149 GPU process probes and that
 // ANGLE-on-Android can advertise (GL_ANGLE_robust_client_memory,
 // GL_ANGLE_get_tex_level_parameter, GL_ANGLE_multi_draw, GL_ANGLE_polygon_mode,
@@ -352,6 +352,12 @@ const AngleProc* FindAngleProc(const char* name) {
 // Chained override of the upstream eglGetProcAddress custom trampoline. The
 // callee is a ChainedTrampoline holding the primary's {marshal_and_call, thunk};
 // the thunk is the host eglGetProcAddress itself (the primary table binds it).
+//
+// Procs in kAngleProcs are exactly those the upstream table cannot wrap
+// (Lepton's image-14/leptronator/gl_extension_coverage.py fails the build if
+// one ever appears in both), so they are answered here directly. Running the
+// upstream trampoline first would return the same NULL but also log
+// "eglGetProcAddress(...) failed" for a proc the app then receives.
 void DoDigitalisEglGetProcAddress(HostCode callee, ThreadState* state) {
   const auto* chain = static_cast<const ChainedTrampoline*>(callee);
 
@@ -360,23 +366,19 @@ void DoDigitalisEglGetProcAddress(HostCode callee, ThreadState* state) {
   auto [proc_name_param] = GuestParamsValues<PFN_eglGetProcAddress>(state);
   const char* proc_name = static_cast<const char*>(proc_name_param);
 
-  // Full upstream behavior first: host lookup + kOpenGLTrampolines wrapping.
-  chain->marshal_and_call(chain->thunk, state);
-
-  auto&& [ret] = GuestReturnReference<PFN_eglGetProcAddress>(state);
-  if (ToGuestAddr(ret) != 0 || proc_name == nullptr) {
-    return;  // Upstream wrapped it (or nothing to retry).
-  }
-
-  const AngleProc* proc = FindAngleProc(proc_name);
+  const AngleProc* proc = proc_name == nullptr ? nullptr : FindAngleProc(proc_name);
   if (proc == nullptr) {
-    return;  // Not covered here either; keep the upstream NULL.
+    // Full upstream behavior: host lookup + kOpenGLTrampolines wrapping.
+    chain->marshal_and_call(chain->thunk, state);
+    return;
   }
 
   PFN_eglGetProcAddress host_get_proc_address = AsFuncPtr(chain->thunk);
   EglGenericFn host_fn = host_get_proc_address(proc_name);
+  auto&& [ret] = GuestReturnReference<PFN_eglGetProcAddress>(state);
   if (host_fn == nullptr) {
-    return;  // Host driver does not have it; NULL is the correct answer.
+    ret = nullptr;  // Host driver does not have it; NULL is the correct answer.
+    return;
   }
 
   proc->wrap(reinterpret_cast<HostCode>(host_fn), proc->name);
