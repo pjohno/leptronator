@@ -1,0 +1,440 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="644"
+   height="248"
+   viewBox="0 0 644 248"
+   stroke-linecap="round"
+   stroke-linejoin="round"
+   version="1.1"
+   id="svg46"
+   sodipodi:docname="leptronator-wordmark.svg"
+   inkscape:version="1.4.4 (dcaf3e7d9e, 2026-05-05)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:cc="http://creativecommons.org/ns#"
+   xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="3.4032258"
+     inkscape:cx="321.90047"
+     inkscape:cy="124"
+     inkscape:window-width="2698"
+     inkscape:window-height="1082"
+     inkscape:window-x="0"
+     inkscape:window-y="0"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="Lettering" />
+  <title
+     id="title1">Leptronator wordmark</title>
+  <defs
+     id="defs26">
+    <linearGradient
+       id="mint"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#a3ffb6"
+         id="stop1" />
+      <stop
+         offset="0.3333333333333333"
+         stop-color="#27f588"
+         id="stop2" />
+      <stop
+         offset="0.6666666666666666"
+         stop-color="#00ca74"
+         id="stop3" />
+      <stop
+         offset="1"
+         stop-color="#008452"
+         id="stop4" />
+    </linearGradient>
+    <linearGradient
+       id="metal"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#fff"
+         id="stop5" />
+      <stop
+         offset="0.3333333333333333"
+         stop-color="#dddcd8"
+         id="stop6" />
+      <stop
+         offset="0.6666666666666666"
+         stop-color="#8d8e98"
+         id="stop7" />
+      <stop
+         offset="1"
+         stop-color="#535765"
+         id="stop8" />
+    </linearGradient>
+    <linearGradient
+       id="ink"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#47506b"
+         id="stop9" />
+      <stop
+         offset="0.5"
+         stop-color="#161d33"
+         id="stop10" />
+      <stop
+         offset="1"
+         stop-color="#080d1a"
+         id="stop11" />
+    </linearGradient>
+    <linearGradient
+       id="beak"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#ffe249"
+         id="stop12" />
+      <stop
+         offset="0.5"
+         stop-color="#ffb603"
+         id="stop13" />
+      <stop
+         offset="1"
+         stop-color="#ed7500"
+         id="stop14" />
+    </linearGradient>
+    <linearGradient
+       id="cap"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#3b539b"
+         id="stop15" />
+      <stop
+         offset="0.5"
+         stop-color="#172d68"
+         id="stop16" />
+      <stop
+         offset="1"
+         stop-color="#071949"
+         id="stop17" />
+    </linearGradient>
+    <linearGradient
+       id="glass"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#013726"
+         id="stop18" />
+      <stop
+         offset="0.5"
+         stop-color="#00281e"
+         id="stop19" />
+      <stop
+         offset="1"
+         stop-color="#010d11"
+         id="stop20" />
+    </linearGradient>
+    <radialGradient
+       id="bg"
+       r="75%">
+      <stop
+         stop-color="#132b61"
+         id="stop21" />
+      <stop
+         offset="1"
+         stop-color="#030923"
+         id="stop22" />
+    </radialGradient>
+    <radialGradient
+       id="laser">
+      <stop
+         stop-color="white"
+         id="stop23" />
+      <stop
+         offset=".53"
+         stop-color="#fff5bd"
+         id="stop24" />
+      <stop
+         offset=".6"
+         stop-color="#ff8500"
+         id="stop25" />
+      <stop
+         offset="1"
+         stop-color="#e10006"
+         id="stop26" />
+    </radialGradient>
+  </defs>
+  <g
+     transform="translate(120 124) scale(1.12)"
+     id="g45">
+    <g
+       id="Penguin-head"
+       transform="">
+      <path
+         d="M-55 -30 L-69 -53 Q-68 -60 -60 -59 L-44 -35Z"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2.4"
+         id="path26" />
+      <circle
+         cx="-66"
+         cy="-58"
+         r="8"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2.5"
+         id="circle26" />
+      <circle
+         cx="-68"
+         cy="-61"
+         r="3"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle27" />
+      <g
+         transform="scale(-1 1)"
+         id="g29">
+        <path
+           d="M-55 -30 L-69 -53 Q-68 -60 -60 -59 L-44 -35Z"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2.4"
+           id="path27" />
+        <circle
+           cx="-66"
+           cy="-58"
+           r="8"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2.5"
+           id="circle28" />
+        <circle
+           cx="-68"
+           cy="-61"
+           r="3"
+           fill="#fff"
+           stroke="#030618"
+           stroke-width="0"
+           id="circle29" />
+      </g>
+      <path
+         d="M-73 4 Q-77 -36 -19 -46 Q51 -63 73 -5 Q81 59 5 64 Q-69 69 -73 4Z"
+         fill="url(#ink)"
+         stroke="#030618"
+         stroke-width="3"
+         id="path29" />
+      <path
+         d="M-53 41 Q-68 27 -58 -6 L-3 5 Q39 -12 45 22 L39 29 L28 27 L39 53 Q-6 76 -53 41Z"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="2.5"
+         id="path30" />
+      <path
+         d="M-48 -3 L-6 9 Q-18 37 -39 22 Q-48 16 -48 -3Z"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="path31" />
+      <path
+         d="M-37 3 L-22 8 L-34 18 Q-39 16 -37 3Z"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="path32" />
+      <path
+         d="M-25 30 Q-9 16 0 23 L20 37 Q3 40 -8 49 Q-17 39 -31 38Z"
+         fill="url(#beak)"
+         stroke="#030618"
+         stroke-width="2.6"
+         id="path33" />
+      <circle
+         cx="-12"
+         cy="28"
+         r="1.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle33" />
+      <circle
+         cx="-3"
+         cy="28"
+         r="1.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle34" />
+      <circle
+         cx="30"
+         cy="5"
+         r="27"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="3"
+         id="circle35" />
+      <circle
+         cx="30"
+         cy="5"
+         r="22"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="2"
+         id="circle36" />
+      <circle
+         cx="30"
+         cy="5"
+         r="17"
+         fill="url(#laser)"
+         stroke="#8c1e04"
+         stroke-width="2"
+         id="circle37" />
+      <circle
+         cx="29"
+         cy="4"
+         r="8"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle38" />
+      <path
+         d="M-74 26 Q-88 -4 -62 -36 Q-35 -70 17 -56 Q46 -51 60 -30 Q32 -43 -4 1 Q-20 -1 -53 -16 Q-66 -20 -74 26Z"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="3"
+         id="path38" />
+      <path
+         d="M-33 -25 Q-29 -50 -13 -59 M-33 -25 L-9 -24 Q6 -49 34 -48"
+         fill="none"
+         stroke="#030618"
+         stroke-width="2"
+         id="path39" />
+      <circle
+         cx="-24"
+         cy="-32"
+         r="2.5"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="1.5"
+         id="circle39" />
+      <path
+         d="M-62 -31 Q-46 -53 -18 -56 M-56 -26 l5 -5"
+         fill="none"
+         stroke="#fff"
+         stroke-width="4"
+         id="path40" />
+      <path
+         d="M-5 -2 Q11 -36 47 -37 Q75 -34 76 15 L61 25 Q63 -9 45 -17 Q29 -20 4 8Z"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="2.6"
+         id="path41" />
+      <path
+         d="M47 -36 L44 -17 M68 -20 L56 -11"
+         fill="none"
+         stroke="#030618"
+         stroke-width="2"
+         id="path42" />
+      <circle
+         cx="35"
+         cy="-27"
+         r="3"
+         fill="url(#ink)"
+         stroke="#030618"
+         stroke-width="1"
+         id="circle42" />
+      <circle
+         cx="64"
+         cy="-7"
+         r="2.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle43" />
+      <rect
+         x="67"
+         y="8"
+         width="7"
+         height="23"
+         rx="4"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2"
+         id="rect43" />
+      <g
+         transform="scale(-1 1)"
+         id="g44">
+        <rect
+           x="67"
+           y="8"
+           width="7"
+           height="23"
+           rx="4"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2"
+           id="rect44" />
+      </g>
+    </g>
+  </g>
+  <g
+     transform="translate(270 146) scale(0.7)"
+     id="g46">
+    <g
+       id="Lettering"
+       transform="">
+      <g
+         id="Script-l"
+         transform="matrix(0.40727049,0,0,0.40727049,-98.533024,-102.10353)">
+        <path
+           d="m 78,231 c -7,0 -8,-7 -1,-12 17,-12 34,-27 51,-45 11,-51 36,-102 66,-126 19,-15 40,-12 45,7 8,32 -24,82 -69,120 l -16,15 c -6,21 -5,42 8,48 13,7 28,-5 41,-19 6,-6 13,1 8,8 -18,23 -41,42 -64,32 -19,-8 -27,-29 -24,-49 -18,13 -34,24 -45,21 z m 81,-73 c 25,-27 49,-63 56,-86 4,-14 -1,-19 -10,-10 -18,17 -38,61 -46,96 z"
+           fill="#071432"
+           stroke="#030618"
+           stroke-width="0"
+           id="path45" />
+      </g>
+      <path
+         d="m 52.92,-25.92 q 0,2.16 -0.27,4.5 H 17.82 q 0.36,4.68 2.97,7.2 2.7,2.43 6.57,2.43 5.76,0 8.01,-4.86 h 16.38 q -1.26,4.95 -4.59,8.91 -3.24,3.96 -8.19,6.21 -4.95,2.25 -11.07,2.25 -7.38,0 -13.14,-3.15 -5.76,-3.15 -9,-9 -3.24,-5.85 -3.24,-13.68 0,-7.83 3.15,-13.68 3.24,-5.85 9,-9 5.76,-3.15 13.23,-3.15 7.29,0 12.96,3.06 5.67,3.06 8.82,8.73 3.24,5.67 3.24,13.23 z m -15.75,-4.05 q 0,-3.96 -2.7,-6.3 -2.7,-2.34 -6.75,-2.34 -3.87,0 -6.57,2.25 -2.61,2.25 -3.24,6.39 z m 39.23993,-13.14 q 2.25,-3.51 6.21,-5.67 3.96,-2.16 9.27,-2.16 6.21,0 11.25,3.15 5.04,3.15 7.92,9 2.97,5.85 2.97,13.59 0,7.74 -2.97,13.68 -2.88,5.85 -7.92,9.09 -5.04,3.15 -11.25,3.15 -5.22,0 -9.27,-2.16 -3.96,-2.16 -6.21,-5.58 v 30.96 h -15.39 v -74.16 h 15.39 z m 21.96,17.91 q 0,-5.76 -3.24,-9 -3.15,-3.33 -7.83,-3.33 -4.59,0 -7.83,3.33 -3.15,3.33 -3.15,9.09 0,5.76 3.15,9.09 3.24,3.33 7.83,3.33 4.59,0 7.83,-3.33 3.24,-3.42 3.24,-9.18 z M 150.12,-13.05 V 0 h -7.83 q -8.37,0 -13.05,-4.05 -4.68,-4.14 -4.68,-13.41 v -19.98 h -6.12 v -12.78 h 6.12 v -12.24 h 15.39 v 12.24 h 10.08 v 12.78 h -10.08 v 20.16 q 0,2.25 1.08,3.24 1.08,0.99 3.6,0.99 z"
+         id="text45"
+         style="font-weight:700;font-size:90px;font-family:Poppins;fill:#071432"
+         aria-label="ept" />
+      <g
+         id="Teal-r"
+         transform="translate(151 0) scale(.092 -.092)">
+        <path
+           d="M26 202 77 176C128 250 156 338 164 378C187 384 222 390 240 390C254 390 270 380 270 370C270 351 264 338 256 311L194 154C185 123 176 93 176 71C176 15 222 -14 288 -14C385 -14 440 107 469 171L430 192C396 124 368 71 340 71C318 71 305 79 305 101C305 133 399 325 399 386C399 454 332 460 298 460C283 460 207 453 176 447C176 447 179 465 179 481C179 503 155 525 120 525C77 525 46 494 46 447C46 417 77 388 106 381C97 344 65 262 26 202ZM111 455C111 461 113 466 117 466C120 466 122 464 122 460C122 456 121 451 120 447C116 448 111 451 111 455Z"
+           fill="#00796f"
+           stroke="#00796f"
+           stroke-width="35"
+           id="path46" />
+      </g>
+      <path
+         d="m 225.44,0.72 q -7.38,0 -13.32,-3.15 -5.85,-3.15 -9.27,-9 -3.33,-5.85 -3.33,-13.68 0,-7.74 3.42,-13.59 3.42,-5.94 9.36,-9.09 5.94,-3.15 13.32,-3.15 7.38,0 13.32,3.15 5.94,3.15 9.36,9.09 3.42,5.85 3.42,13.59 0,7.74 -3.51,13.68 -3.42,5.85 -9.45,9 -5.94,3.15 -13.32,3.15 z m 0,-13.32 q 4.41,0 7.47,-3.24 3.15,-3.24 3.15,-9.27 0,-6.03 -3.06,-9.27 -2.97,-3.24 -7.38,-3.24 -4.5,0 -7.47,3.24 -2.97,3.15 -2.97,9.27 0,6.03 2.88,9.27 2.97,3.24 7.38,3.24 z m 65.06992,-38.16 q 8.82,0 14.04,5.76 5.31,5.67 5.31,15.66 V 0 h -15.3 v -27.27 q 0,-5.04 -2.61,-7.83 -2.61,-2.79 -7.02,-2.79 -4.41,0 -7.02,2.79 -2.61,2.79 -2.61,7.83 V 0 h -15.39 v -50.22 h 15.39 v 6.66 q 2.34,-3.33 6.3,-5.22 3.96,-1.98 8.91,-1.98 z m 26.99998,25.56 q 0,-7.74 2.88,-13.59 2.97,-5.85 8.01,-9 5.04,-3.15 11.25,-3.15 5.31,0 9.27,2.16 4.05,2.16 6.21,5.67 v -7.11 h 15.39 V 0 h -15.39 v -7.11 q -2.25,3.51 -6.3,5.67 -3.96,2.16 -9.27,2.16 -6.12,0 -11.16,-3.15 -5.04,-3.24 -8.01,-9.09 -2.88,-5.94 -2.88,-13.68 z m 37.62,0.09 q 0,-5.76 -3.24,-9.09 -3.15,-3.33 -7.74,-3.33 -4.59,0 -7.83,3.33 -3.15,3.24 -3.15,9 0,5.76 3.15,9.18 3.24,3.33 7.83,3.33 4.59,0 7.74,-3.33 3.24,-3.33 3.24,-9.09 z m 54.54008,12.06 V 0 h -7.83 q -8.37,0 -13.05,-4.05 -4.68,-4.14 -4.68,-13.41 v -19.98 h -6.12 v -12.78 h 6.12 v -12.24 h 15.39 v 12.24 h 10.08 v 12.78 h -10.08 v 20.16 q 0,2.25 1.08,3.24 1.08,0.99 3.6,0.99 z m 31.41,13.77 q -7.38,0 -13.32,-3.15 -5.85,-3.15 -9.27,-9 -3.33,-5.85 -3.33,-13.68 0,-7.74 3.42,-13.59 3.42,-5.94 9.36,-9.09 5.94,-3.15 13.32,-3.15 7.38,0 13.32,3.15 5.94,3.15 9.36,9.09 3.42,5.85 3.42,13.59 0,7.74 -3.51,13.68 -3.42,5.85 -9.45,9 -5.94,3.15 -13.32,3.15 z m 0,-13.32 q 4.41,0 7.47,-3.24 3.15,-3.24 3.15,-9.27 0,-6.03 -3.06,-9.27 -2.97,-3.24 -7.38,-3.24 -4.5,0 -7.47,3.24 -2.97,3.15 -2.97,9.27 0,6.03 2.88,9.27 2.97,3.24 7.38,3.24 z m 49.85993,-29.25 q 2.7,-4.14 6.75,-6.48 4.05,-2.43 9,-2.43 v 16.29 h -4.23 q -5.76,0 -8.64,2.52 -2.88,2.43 -2.88,8.64 V 0 h -15.39 v -50.22 h 15.39 z"
+         id="text46"
+         style="font-weight:700;font-size:90px;font-family:Poppins;fill:#071432"
+         aria-label="onator" />
+    </g>
+  </g>
+  <metadata
+     id="metadata1">
+    <rdf:RDF>
+      <cc:Work
+         rdf:about="">
+        <dc:title>Leptronator wordmark</dc:title>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+</svg>
