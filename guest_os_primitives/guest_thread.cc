@@ -194,11 +194,11 @@ GlibcHostPthreadMap& GlibcHostPthreads() {
   return *g_glibc_host_pthreads;
 }
 
-// The bionic_tls of a record GetGlibcHostPthreadRecord maps, with its libgen_buffers right behind it,
-// as bionic's __allocate_temp_bionic_tls lays them out: the guest's dirname() and basename() write
-// to libgen_buffers_ptr.
+// The bionic_tls of a record GetGlibcHostPthreadRecord maps. Leptronator A14: Android 14's
+// bionic_tls holds the buffers of dirname() and basename() itself (Android 16 moved them to a
+// separate libgen_buffers behind a pointer), so the zeroed mapping needs nothing more.
 size_t GlibcHostBionicTlsSize() {
-  return AlignUpPageSize(sizeof(bionic_tls) + sizeof(libgen_buffers));
+  return AlignUpPageSize(sizeof(bionic_tls));
 }
 
 // May run in a signal handler (AttachCurrentThread), so keep errno.
@@ -557,10 +557,7 @@ void* GuestThread::GetGlibcHostPthreadRecord() {
         auto* new_record = static_cast<pthread_internal_t*>(
             MmapOrDie(AlignUpPageSize(sizeof(pthread_internal_t))));
         new_record->tid = GettidSyscall();
-        auto* tls = static_cast<bionic_tls*>(MmapOrDie(GlibcHostBionicTlsSize()));
-        tls->libgen_buffers_ptr =
-            reinterpret_cast<libgen_buffers*>(reinterpret_cast<char*>(tls) + sizeof(bionic_tls));
-        new_record->bionic_tls = tls;
+        new_record->bionic_tls = static_cast<bionic_tls*>(MmapOrDie(GlibcHostBionicTlsSize()));
         record = new_record;
         AddGlibcHostPthread(record, pthread_self(), true, joinable_guest_pthread_);
       }
