@@ -9,6 +9,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 #include <xmmintrin.h>
 
 #include "gtest/gtest.h"
@@ -239,6 +240,73 @@ void TiesAway(ThreadState& state, Run run) {
       ExpectLanes(state, h[1], 8);
     }
   }
+}
+
+// FRECPE/FRSQRTE through `run` (a JIT tier, including its interpreter exit)
+// against the interpreter: result bits and FPSR. The estimate depends on the
+// exponent and the top 8 fraction bits separately, so sweep each in full.
+template <typename Run>
+void EstimatesMatchInterpreter(ThreadState& state, Run run) {
+  auto sweep = [&]<typename U>(int fraction_bits, U max_exponent, uint32_t type) {
+    std::vector<U> inputs;
+    auto add = [&](U exponent, U top8, U low) {
+      const U bits = exponent << fraction_bits | top8 << (fraction_bits - 8) | low;
+      inputs.push_back(bits);
+      inputs.push_back(bits | U{1} << (sizeof(U) * 8 - 1));
+    };
+    const U bias = max_exponent / 2;
+    const U low_mask = (U{1} << (fraction_bits - 8)) - 1;
+    for (U exponent : {U{1}, bias, bias + 1, max_exponent - 3, max_exponent - 2}) {
+      for (U top8 = 0; top8 < 256; ++top8) add(exponent, top8, top8 & 1 ? low_mask : U{0});
+    }
+    // Includes zero, subnormals, infinities, quiet and signalling NaNs.
+    for (U exponent = 0; exponent <= max_exponent; ++exponent) {
+      // Doubles: sample the middle exponents, of both parities.
+      if (sizeof(U) == 8 && exponent > 4 && exponent < max_exponent - 4 && exponent % 17) continue;
+      for (U top8 : {U{0}, U{1}, U{0x3f}, U{0x40}, U{0x80}, U{0xff}}) {
+        add(exponent, top8, U{0});
+        add(exponent, top8, low_mask);
+      }
+    }
+    constexpr size_t kLanes = 16 / sizeof(U);
+    struct Form { uint32_t insn; size_t lanes; };
+    const Form forms[] = {{0x5ea1d820 | type, 1}, {0x4ea1d820 | type, kLanes}, {0x0ea1d820, 2}};
+    for (const Form& form : forms) {
+      if (type != 0 && form.insn == 0x0ea1d820) continue;  // .2S only
+      for (uint32_t u : {0u, 1u << 29}) {                  // FRECPE, FRSQRTE
+        const uint32_t insn = form.insn | u;
+        for (size_t i = 0; i + form.lanes <= inputs.size(); i += form.lanes) {
+          __uint128_t source = ~__uint128_t{0};  // unread lanes hold NaNs
+          memcpy(&source, &inputs[i], form.lanes * sizeof(U));
+          auto execute = [&](bool jit) {
+            state.cpu.v[0] = ~__uint128_t{0};
+            state.cpu.v[1] = source;
+            state.cpu.emulated_fpsr = 0;
+            _mm_setcsr(0x1f80);
+            if (jit) return run(insn, false);
+            state.cpu.insn_addr = ToGuestAddr(&insn);
+            InterpretInsn(&state);
+            return true;
+          };
+          ASSERT_TRUE(execute(false));
+          const __uint128_t expected = state.cpu.v[0];
+          const uint32_t expected_fpsr = state.cpu.emulated_fpsr;
+          ASSERT_TRUE(execute(true)) << std::hex << insn;
+          ASSERT_TRUE(state.cpu.v[0] == expected)
+              << std::hex << insn << " input " << inputs[i] << ": "
+              << static_cast<uint64_t>(state.cpu.v[0] >> 64) << ":"
+              << static_cast<uint64_t>(state.cpu.v[0]) << ", expected "
+              << static_cast<uint64_t>(expected >> 64) << ":" << static_cast<uint64_t>(expected);
+          ASSERT_EQ(state.cpu.emulated_fpsr, expected_fpsr)
+              << std::hex << insn << " input " << inputs[i];
+        }
+      }
+    }
+  };
+  const unsigned saved = _mm_getcsr();
+  sweep.template operator()<uint32_t>(23, 0xff, 0);
+  sweep.template operator()<uint64_t>(52, 0x7ff, 1u << 22);
+  _mm_setcsr(saved);
 }
 
 template <typename Run>

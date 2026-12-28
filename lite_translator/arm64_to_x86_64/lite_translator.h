@@ -37,6 +37,7 @@
 #include "berberis/decoder/arm64/semantics_player.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/guest_state/fp_estimate_arm64.h"         // Leptronator
 #include "berberis/guest_state/guest_cpu_features_arm64.h"  // Leptronator
 #include "berberis/interpreter/arm64/interpreter.h"
 #include "berberis/lite_translator/lite_translate_region.h"
@@ -240,6 +241,8 @@ class LiteTranslator {
   // which needs the addition to round to nearest: 0.5 + pred(0.5) is below 1 when MXCSR follows a
   // directed FPCR.RMode. With such a mode the instruction runs in the interpreter.
   void FpRoundNearestGuard();
+  // Leptronator: FRECPE/FRSQRTE of `lanes` lanes, the others zeroed (see fp_estimate_arm64.h).
+  void EmitFpEstimate(uint8_t rd, uint8_t rn, bool is_rsqrt, bool is_double, int lanes);
 
   // Mirror host MXCSR cumulative exception bits into emulated_fpsr at ARM FPSR
   // positions. Called from every region-exit path: System V x86_64 ABI lets

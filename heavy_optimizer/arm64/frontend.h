@@ -1079,6 +1079,8 @@ class HeavyOptimizerFrontend {
   // Leptronator: run ties-away rounding in the interpreter under a directed FPCR.RMode. Mirrors
   // lite's FpRoundNearestGuard, which says more.
   void FpRoundNearestGuard();
+  // Leptronator: FRECPE/FRSQRTE of `lanes` lanes, the others zeroed (see fp_estimate_arm64.h).
+  void EmitFpEstimate(uint8_t rd, uint8_t rn, bool is_rsqrt, bool is_double, int lanes);
   // Flags of a test that is non-zero when one of the low `bytes` bytes of nan_mask is set.
   Register TestNaNMask(SimdReg nan_mask, int bytes);
   void ExitRegionIndirect(Register target);

@@ -419,6 +419,79 @@ void LiteTranslator::FpRoundNearestGuard() {
       {exit, GetInsnAddr(), CaptureModifiedRegs(), fp_dirty_, /*interpret=*/true});
 }
 
+void LiteTranslator::EmitFpEstimate(uint8_t rd,
+                                    uint8_t rn,
+                                    bool is_rsqrt,
+                                    bool is_double,
+                                    int lanes) {
+  const arm64::FpEstimate& e = arm64::kFpEstimates[is_rsqrt][is_double];
+  SimdRegister x = AllocTempSimdReg();
+  SimdRegister h = AllocTempSimdReg();
+  SimdRegister t = AllocTempSimdReg();
+  SimdRegister res = AllocTempSimdReg();
+  Register tbl = AllocTempReg();
+  Register idx = AllocTempReg();
+  if (!success()) return;
+  if (lanes == 1 && is_double) {
+    as_.Movsd(x, {.base = as_.rbp, .disp = VRegOffset(rn)});
+  } else if (lanes == 1) {
+    as_.Movss(x, {.base = as_.rbp, .disp = VRegOffset(rn)});
+  } else {
+    LoadVReg(x, rn);
+    if (lanes == 2 && !is_double) MaskLow64(x);
+  }
+  auto load_high = [&](SimdRegister dst) {
+    if (is_double) {
+      as_.Pshufd(dst, x, static_cast<int8_t>(0b11'11'01'01));
+    } else {
+      as_.Movdqa(dst, x);
+    }
+  };
+  auto splat = [&](SimdRegister dst, uint32_t value) {
+    as_.Movl(idx, static_cast<int32_t>(value));
+    as_.Movd(dst, idx);
+    as_.Pshufd(dst, dst, int8_t{0});
+  };
+  // Leave for the interpreter unless every lane is in range.
+  load_high(h);
+  if (!is_rsqrt) {
+    as_.Pslld(h, int8_t{1});
+    as_.Psrld(h, int8_t{1});
+  }
+  splat(t, e.range_bias);
+  as_.Paddd(h, t);
+  splat(t, e.range_max);
+  as_.Pcmpgtd(h, t);
+  as_.Movmskps(idx, h);
+  as_.Testl(idx, (1 << (is_double ? 2 * lanes : lanes)) - 1);
+  Assembler::Label* exit = as_.MakeLabel();
+  as_.Jcc(Assembler::Condition::kNotZero, *exit);
+  recovery_exits_.push_back(
+      {exit, GetInsnAddr(), CaptureModifiedRegs(), fp_dirty_, /*interpret=*/true});
+
+  load_high(h);
+  as_.Pslld(h, e.index_shl);
+  as_.Psrld(h, e.index_shr);
+  as_.Pxor(res, res);
+  as_.Movq(tbl, reinterpret_cast<int64_t>(e.table.data()));
+  for (int i = 0; i < lanes; ++i) {
+    const int dword = is_double ? 2 * i + 1 : i;
+    as_.Pextrw(idx, h, static_cast<int8_t>(2 * dword));
+    as_.Pinsrd(res,
+               {.base = tbl, .index = idx, .scale = Assembler::kTimesFour},
+               static_cast<int8_t>(dword));
+  }
+  if (is_double) {
+    as_.Psrlq(x, e.exponent_shr);
+    as_.Psllq(x, e.exponent_shl);
+  } else {
+    as_.Psrld(x, e.exponent_shr);
+    as_.Pslld(x, e.exponent_shl);
+  }
+  as_.Psubd(res, x);
+  StoreVReg(rd, res);
+}
+
 void LiteTranslator::FpNaNGuardResult(uint8_t rd, bool is_double) {
   if (!success()) return;
   // Only a freshly committed scalar has zeroes outside the inspected

@@ -511,7 +511,20 @@
         as_.Movdqu({.base = Assembler::rbp, .disp = vd_off}, xn);
         return;
       }
-      // FRECPE/FRSQRTE: x86's estimates are not Arm's; they run in the interpreter (default).
+      // FRECPE/FRSQRTE, .2S/.4S/.2D. FP16 runs in the interpreter; .1D is reserved.
+      case Decoder::AdvSimdTwoRegMiscOpcode::kFrecpeV:
+      case Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV: {
+        if (args.is_fp16) { success_ = false; return; }
+        const bool is_double = args.size & 1;
+        if ((args.size & 0b10) == 0 || (is_double && !args.q)) { Undefined(); return; }
+        EmitFpEstimate(args.rd,
+                       args.rn,
+                       args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV,
+                       is_double,
+                       is_double || !args.q ? 2 : 4);
+        return;
+      }
+
       // SQABS Vd.<T>, Vn.<T> — per-lane saturating signed absolute value.
       // SQNEG Vd.<T>, Vn.<T> — per-lane saturating signed negate.
       //   size=00 .8B/.16B  -> byte ops via PCMPGTB / PSUBB / PCMPEQB

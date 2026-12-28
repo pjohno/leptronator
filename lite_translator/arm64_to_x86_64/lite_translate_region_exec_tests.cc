@@ -50977,22 +50977,22 @@ TEST_F(Arm64LiteTranslateRegionTest, FaddpV2D) {
   EXPECT_EQ(out[1], 7.0);  // 3+4
 }
 
-// FRECPE / FRSQRTE bail in lite: Arm defines their results as 8-bit table estimates
-// (FPRecipEstimate, FPRSqrtEstimate), which x86 cannot produce. Interp-vs-EXPECTED, with the
-// values an arm64 CPU gives.
-TEST_F(Arm64LiteTranslateRegionTest, FrecpeFrsqrteBailInterpVsExpected) {
+// FRECPE / FRSQRTE: Arm defines their results as 8-bit table estimates (FPRecipEstimate,
+// FPRSqrtEstimate), which no x86 instruction produces; see fp_estimate_arm64.h.
+TEST_F(Arm64LiteTranslateRegionTest, FrecpeFrsqrteMatchInterpreter) {
+  fp_rounding_test::EstimatesMatchInterpreter(state_, [&](uint32_t insn, bool fallback) {
+    return RunRoundingInstruction(insn, fallback, true);
+  });
+}
+
+// Arm's values, through the lite tier (zero and -1.0 leave it for the interpreter).
+TEST_F(Arm64LiteTranslateRegionTest, FrecpeFrsqrteVsExpected) {
   static const uint32_t kFrecpeS[] = {0x5EA1D800};     // frecpe s0, s0
   static const uint32_t kFrsqrteS[] = {0x7EA1D800};    // frsqrte s0, s0
   static const uint32_t kFrecpeD[] = {0x5EE1D800};     // frecpe d0, d0
   static const uint32_t kFrsqrteD[] = {0x7EE1D800};    // frsqrte d0, d0
   static const uint32_t kFrecpeV4S[] = {0x4EA1D800};   // frecpe v0.4s, v0.4s
   static const uint32_t kFrsqrteV4S[] = {0x6EA1D800};  // frsqrte v0.4s, v0.4s
-  EXPECT_FALSE(Run(kFrecpeS, ToGuestAddr(kFrecpeS) + sizeof(kFrecpeS)));
-  EXPECT_FALSE(Run(kFrsqrteS, ToGuestAddr(kFrsqrteS) + sizeof(kFrsqrteS)));
-  EXPECT_FALSE(Run(kFrecpeD, ToGuestAddr(kFrecpeD) + sizeof(kFrecpeD)));
-  EXPECT_FALSE(Run(kFrsqrteD, ToGuestAddr(kFrsqrteD) + sizeof(kFrsqrteD)));
-  EXPECT_FALSE(Run(kFrecpeV4S, ToGuestAddr(kFrecpeV4S) + sizeof(kFrecpeV4S)));
-  EXPECT_FALSE(Run(kFrsqrteV4S, ToGuestAddr(kFrsqrteV4S) + sizeof(kFrsqrteV4S)));
 
   const struct {
     uint32_t in, frecpe, frsqrte;
@@ -51007,20 +51007,20 @@ TEST_F(Arm64LiteTranslateRegionTest, FrecpeFrsqrteBailInterpVsExpected) {
   for (const auto& c : kF32) {
     state_.cpu.v[0] = ~__uint128_t{0};
     *reinterpret_cast<uint32_t*>(&state_.cpu.v[0]) = c.in;
-    Interpret(kFrecpeS[0]);
+    ASSERT_TRUE(Run(kFrecpeS, ToGuestAddr(kFrecpeS) + sizeof(kFrecpeS)));
     EXPECT_EQ(static_cast<uint64_t>(state_.cpu.v[0]), c.frecpe) << std::hex << c.in;
     EXPECT_EQ(static_cast<uint64_t>(state_.cpu.v[0] >> 64), 0u);
     state_.cpu.v[0] = c.in;
-    Interpret(kFrsqrteS[0]);
+    ASSERT_TRUE(Run(kFrsqrteS, ToGuestAddr(kFrsqrteS) + sizeof(kFrsqrteS)));
     EXPECT_EQ(static_cast<uint64_t>(state_.cpu.v[0]), c.frsqrte) << std::hex << c.in;
 
     const __uint128_t lanes = (__uint128_t{c.in} << 96) | (__uint128_t{c.in} << 64) |
                               (__uint128_t{c.in} << 32) | c.in;
     state_.cpu.v[0] = lanes;
-    Interpret(kFrecpeV4S[0]);
+    ASSERT_TRUE(Run(kFrecpeV4S, ToGuestAddr(kFrecpeV4S) + sizeof(kFrecpeV4S)));
     EXPECT_EQ(static_cast<uint32_t>(state_.cpu.v[0] >> 96), c.frecpe) << std::hex << c.in;
     state_.cpu.v[0] = lanes;
-    Interpret(kFrsqrteV4S[0]);
+    ASSERT_TRUE(Run(kFrsqrteV4S, ToGuestAddr(kFrsqrteV4S) + sizeof(kFrsqrteV4S)));
     EXPECT_EQ(static_cast<uint32_t>(state_.cpu.v[0] >> 96), c.frsqrte) << std::hex << c.in;
   }
 
@@ -51033,10 +51033,10 @@ TEST_F(Arm64LiteTranslateRegionTest, FrecpeFrsqrteBailInterpVsExpected) {
   };
   for (const auto& c : kF64) {
     state_.cpu.v[0] = c.in;
-    Interpret(kFrecpeD[0]);
+    ASSERT_TRUE(Run(kFrecpeD, ToGuestAddr(kFrecpeD) + sizeof(kFrecpeD)));
     EXPECT_EQ(static_cast<uint64_t>(state_.cpu.v[0]), c.frecpe) << std::hex << c.in;
     state_.cpu.v[0] = c.in;
-    Interpret(kFrsqrteD[0]);
+    ASSERT_TRUE(Run(kFrsqrteD, ToGuestAddr(kFrsqrteD) + sizeof(kFrsqrteD)));
     EXPECT_EQ(static_cast<uint64_t>(state_.cpu.v[0]), c.frsqrte) << std::hex << c.in;
   }
 }

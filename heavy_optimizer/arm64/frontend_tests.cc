@@ -18857,20 +18857,10 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, UshlVec16BBails) {
 
 // FRECPE / FRSQRTE must bail: Arm defines their results as 8-bit table estimates
 // (FPRecipEstimate, FPRSqrtEstimate), which x86 cannot produce; the interpreter computes them.
-TEST_F(Arm64HeavyOptimizerFrontendTest, FrecpeFrsqrteVecBail) {
-  static const uint32_t kInsns[] = {
-      0x4EA1D820,  // frecpe v0.4s, v1.4s
-      0x6EA1D820,  // frsqrte v0.4s, v1.4s
-      0x4EE1D820,  // frecpe v0.2d, v1.2d
-      0x6EE1D820,  // frsqrte v0.2d, v1.2d
-  };
-  for (const uint32_t& insn : kInsns) {
-    state_.cpu.insn_addr = ToGuestAddr(&insn);
-    MachineCode mc;
-    auto [stop, ok, n] = HeavyOptimizeRegion(
-        ToGuestAddr(&insn), &mc, HeavyOptimizeParams{.end_pc = ToGuestAddr(&insn) + sizeof(insn)});
-    EXPECT_EQ(n, 0u) << std::hex << insn;
-  }
+TEST_F(Arm64HeavyOptimizerFrontendTest, FrecpeFrsqrteMatchInterpreter) {
+  fp_rounding_test::EstimatesMatchInterpreter(state_, [&](uint32_t insn, bool fallback) {
+    return RunRoundingInstruction(insn, fallback);
+  });
 }
 
 }  // namespace berberis

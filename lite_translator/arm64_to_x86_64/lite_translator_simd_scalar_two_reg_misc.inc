@@ -868,7 +868,11 @@
         return;
       }
 
-      // FRECPE/FRSQRTE: x86's estimates are not Arm's; they run in the interpreter.
+      case Opcode::kFrecpe:
+      case Opcode::kFrsqrte:
+        EmitFpEstimate(args.rd, args.rn, args.opcode == Opcode::kFrsqrte, args.size & 1, 1);
+        return;
+
       default:
         // All AdvSimdScalarTwoRegMisc constituents are JIT-emitted.  Any
         // remaining unhandled opcode bails to the interpreter for safety.

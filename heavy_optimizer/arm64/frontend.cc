@@ -35,6 +35,7 @@
 #include "berberis/base/config.h"
 #include "berberis/base/config_globals.h"
 #include "berberis/base/tracing.h"
+#include "berberis/guest_state/fp_estimate_arm64.h"  // Leptronator
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 
@@ -12257,7 +12258,22 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
       return;
     }
 
-    // FRECPE / FRSQRTE: x86's estimates are not Arm's; they bail (default).
+    // FRECPE / FRSQRTE, .2S/.4S/.2D. FP16 and the reserved .1D bail.
+    case Decoder::AdvSimdTwoRegMiscOpcode::kFrecpeV:
+    case Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV: {
+      const bool is_double = args.size & 1;
+      if (args.is_fp16 || (args.size & 0b10) == 0 || (is_double && !args.q)) {
+        UndefinedReturningVoid();
+        return;
+      }
+      EmitFpEstimate(args.rd,
+                     args.rn,
+                     args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV,
+                     is_double,
+                     is_double || !args.q ? 2 : 4);
+      return;
+    }
+
     // SQABS / SQNEG Vd.<T>, Vn.<T> — per-lane saturating signed abs / negate,
     // size=00 .8B/.16B, 01 .4H/.8H, 10 .2S/.4S. INT_MIN_w is the only saturating
     // input (|INT_MIN| and -INT_MIN both overflow) and maps to INT_MAX_w.
@@ -12599,6 +12615,15 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
     }
     builder_.Gen<x86_64::PxorXRegXReg>(xres.machine_reg(), xtmp.machine_reg());
     SetVRegFull(args.rd, xres, /*q=*/false);
+    return;
+  }
+  if (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrecpe ||
+      args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrsqrte) {
+    EmitFpEstimate(args.rd,
+                   args.rn,
+                   args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrsqrte,
+                   args.size & 1,
+                   1);
     return;
   }
   // FCVTAS / FCVTAU scalar (S): float -> integer, round-to-nearest ties-away.
@@ -16811,6 +16836,85 @@ void HeavyOptimizerFrontend::FpRoundNearestGuard() {
   builder_.StartBasicBlock(exit_bb);
   builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
   builder_.StartBasicBlock(cont_bb);
+}
+
+void HeavyOptimizerFrontend::EmitFpEstimate(uint8_t rd,
+                                            uint8_t rn,
+                                            bool is_rsqrt,
+                                            bool is_double,
+                                            int lanes) {
+  if (!success()) {
+    return;
+  }
+  const arm64::FpEstimate& e = arm64::kFpEstimates[is_rsqrt][is_double];
+  FpRegister x = AllocTempSimdReg();
+  builder_.GenGetSimd<16>(x.machine_reg(), GetVRegOffset(rn));
+  // Zero the lanes the instruction does not read.
+  const int bytes = lanes * (is_double ? 8 : 4);
+  if (bytes != 16) {
+    builder_.Gen<x86_64::PslldqXRegImm>(x.machine_reg(), static_cast<int8_t>(16 - bytes));
+    builder_.Gen<x86_64::PsrldqXRegImm>(x.machine_reg(), static_cast<int8_t>(16 - bytes));
+  }
+  auto high = [&]() {
+    FpRegister h = AllocTempSimdReg();
+    if (is_double) {
+      builder_.Gen<x86_64::PshufdXRegXRegImm>(
+          h.machine_reg(), x.machine_reg(), static_cast<int8_t>(0b11'11'01'01));
+    } else {
+      builder_.Gen<x86_64::MovdqaXRegXReg>(h.machine_reg(), x.machine_reg());
+    }
+    return h;
+  };
+  auto splat = [&](uint32_t value) {
+    FpRegister v = AllocTempSimdReg();
+    builder_.Gen<x86_64::MovdXRegReg>(v.machine_reg(), GetImm(uint64_t{value}));
+    builder_.Gen<x86_64::PshufdXRegXRegImm>(v.machine_reg(), v.machine_reg(), int8_t{0});
+    return v;
+  };
+  // Leave for the interpreter unless every lane is in range.
+  FpRegister range = high();
+  if (!is_rsqrt) {
+    builder_.Gen<x86_64::PslldXRegImm>(range.machine_reg(), int8_t{1});
+    builder_.Gen<x86_64::PsrldXRegImm>(range.machine_reg(), int8_t{1});
+  }
+  builder_.Gen<x86_64::PadddXRegXReg>(range.machine_reg(), splat(e.range_bias).machine_reg());
+  builder_.Gen<x86_64::PcmpgtdXRegXReg>(range.machine_reg(), splat(e.range_max).machine_reg());
+  Register bits = std::get<0>(Gen<x86_64::MovmskpsRegXReg>(range.machine_reg()));
+  Register flags = std::get<0>(Gen<x86_64::TestlRegImm>(bits, (1 << (bytes / 4)) - 1));
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, exit_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
+  builder_.StartBasicBlock(exit_bb);
+  builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
+  builder_.StartBasicBlock(cont_bb);
+
+  FpRegister index = high();
+  builder_.Gen<x86_64::PslldXRegImm>(index.machine_reg(), e.index_shl);
+  builder_.Gen<x86_64::PsrldXRegImm>(index.machine_reg(), e.index_shr);
+  FpRegister res = AllocZeroedSimdReg();
+  Register tbl =
+      std::get<0>(Gen<x86_64::MovqRegImm>(reinterpret_cast<int64_t>(e.table.data())));
+  for (int i = 0; i < lanes; ++i) {
+    const int dword = is_double ? 2 * i + 1 : i;
+    Register idx = std::get<0>(
+        Gen<x86_64::PextrwRegXRegImm>(index.machine_reg(), static_cast<int8_t>(2 * dword)));
+    Register val = std::get<0>(Gen<x86_64::MovlRegOp>(x86_64::MemoryOperand{
+        .base = tbl, .index = idx, .scale = x86_64::Assembler::kTimesFour}));
+    builder_.Gen<x86_64::PinsrdXRegRegImm>(res.machine_reg(), val, static_cast<int8_t>(dword));
+  }
+  if (is_double) {
+    builder_.Gen<x86_64::PsrlqXRegImm>(x.machine_reg(), e.exponent_shr);
+    builder_.Gen<x86_64::PsllqXRegImm>(x.machine_reg(), e.exponent_shl);
+  } else {
+    builder_.Gen<x86_64::PsrldXRegImm>(x.machine_reg(), e.exponent_shr);
+    builder_.Gen<x86_64::PslldXRegImm>(x.machine_reg(), e.exponent_shl);
+  }
+  builder_.Gen<x86_64::PsubdXRegXReg>(res.machine_reg(), x.machine_reg());
+  SetVRegFull(rd, res, /*q=*/bytes == 16);
 }
 
 void HeavyOptimizerFrontend::FpNaNGuardResult(uint8_t rd, bool is_double) {
