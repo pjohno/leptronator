@@ -1208,6 +1208,7 @@
     if (rmode == 0b00 && (opcode == 0b100 || opcode == 0b101) &&
         (args.ftype == 0b00 || args.ftype == 0b01)) {
       const bool is_unsigned = (opcode == 0b101);
+      FpRoundNearestGuard();
 
       SimdRegister xmm = AllocTempSimdReg();
       if (!success()) { return; }

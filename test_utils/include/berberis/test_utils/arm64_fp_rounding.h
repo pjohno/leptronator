@@ -171,6 +171,76 @@ void Frint(ThreadState& state, Run run) {
   }
 }
 
+// FRINTA and FCVTAS/FCVTAU round ties away from zero whatever FPCR.RMode says.
+// `run` returns false when its tier declines the instruction; the interpreter
+// then runs it, as in the real runtime.
+template <typename Run>
+void TiesAway(ThreadState& state, Run run) {
+  ScopedFpcr fpcr(state);
+  auto execute = [&](const uint32_t& insn) {
+    state.cpu.v[0] = ~__uint128_t{0};
+    state.cpu.x[0] = ~uint64_t{0};
+    if (run(insn, false)) return;
+    state.cpu.insn_addr = ToGuestAddr(&insn);
+    InterpretInsn(&state);
+  };
+  auto check = [&]<typename T, typename S>(T input, T rounded) {
+    const bool d = sizeof(T) == 8;
+    const uint32_t type = d ? 1u << 22 : 0;
+    const S as_signed = static_cast<S>(rounded);
+    const S as_unsigned = rounded > 0 ? as_signed : 0;
+    SetLanes(state, 1, input);
+    execute(0x1e264020 | type);  // FRINTA (scalar)
+    ExpectLanes(state, rounded, 1);
+    execute(0x6e218820 | type);  // FRINTA .4S / .2D
+    ExpectLanes(state, rounded, d ? 2 : 4);
+    for (bool is_unsigned : {false, true}) {
+      const S expected = is_unsigned ? as_unsigned : as_signed;
+      const uint32_t u = is_unsigned ? 1u << 29 : 0;
+      // FCVTAS/FCVTAU W0,S1 or X0,D1
+      execute(0x1e240020 | type | (d ? 1u << 31 : 0) | (is_unsigned ? 1u << 16 : 0));
+      EXPECT_EQ(static_cast<S>(state.cpu.x[0]), expected);
+      execute(0x5e21c820 | type | u);  // scalar SIMD
+      ExpectLanes(state, expected, 1);
+      execute(0x4e21c820 | type | u);  // .4S / .2D
+      ExpectLanes(state, expected, d ? 2 : 4);
+      if (!d) {
+        execute(0x0e21c820 | u);  // .2S
+        ExpectLanes(state, expected, 2);
+      }
+    }
+  };
+  struct Case { double input, rounded; };
+  const Case cases[] = {{0.0, 0}, {0.25, 0}, {0.5, 1}, {0.75, 1}, {1.0, 1}, {1.25, 1},
+                        {1.5, 2}, {2.5, 3}, {2.75, 3}, {4194303.5, 4194304}, {8388609, 8388609}};
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    fpcr.Set(mode);
+    for (double sign : {1.0, -1.0}) {
+      for (const auto& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "mode=" << mode << " input=" << sign * c.input);
+        check.template operator()<double, int64_t>(sign * c.input, sign * c.rounded);
+        check.template operator()<float, int32_t>(static_cast<float>(sign * c.input),
+                                                  static_cast<float>(sign * c.rounded));
+      }
+      SCOPED_TRACE(::testing::Message() << "mode=" << mode << " largest value below 0.5, sign "
+                                        << sign);
+      check.template operator()<double, int64_t>(sign * 0x1.fffffffffffffp-2, sign * 0.0);
+      check.template operator()<float, int32_t>(static_cast<float>(sign) * 0x1.fffffep-2f,
+                                                static_cast<float>(sign) * 0.0f);
+    }
+    // FP16: 0.5 -> 1, -2.5 -> -3, 0x37ff (largest below 0.5) -> 0.
+    const uint16_t halves[][2] = {{0x3800, 0x3c00}, {0xc100, 0xc200}, {0x37ff, 0}, {0xb7ff, 0x8000}};
+    for (const auto& h : halves) {
+      SCOPED_TRACE(::testing::Message() << "mode=" << mode << " half=" << std::hex << h[0]);
+      SetLanes(state, 1, h[0]);
+      execute(0x1ee64020);  // FRINTA H0,H1
+      ExpectLanes(state, h[1], 1);
+      execute(0x6e798820);  // FRINTA V0.8H,V1.8H
+      ExpectLanes(state, h[1], 8);
+    }
+  }
+}
+
 template <typename Run>
 void HalfArithmetic(ThreadState& state, Run run) {
   ScopedFpcr fpcr(state);

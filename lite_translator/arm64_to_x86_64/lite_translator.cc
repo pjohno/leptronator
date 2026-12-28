@@ -409,6 +409,16 @@ void LiteTranslator::FpNaNGuardSources(std::initializer_list<uint8_t> srcs,
   FreeTempRegs();
 }
 
+void LiteTranslator::FpRoundNearestGuard() {
+  if (!success()) return;
+  Assembler::Label* exit = as_.MakeLabel();
+  as_.Movl(as_.rax, {.base = as_.rbp, .disp = offsetof(ThreadState, cpu.cached_fpcr)});
+  as_.Testl(as_.rax, int32_t{3 << 22});  // FPCR.RMode
+  as_.Jcc(Assembler::Condition::kNotZero, *exit);
+  recovery_exits_.push_back(
+      {exit, GetInsnAddr(), CaptureModifiedRegs(), fp_dirty_, /*interpret=*/true});
+}
+
 void LiteTranslator::FpNaNGuardResult(uint8_t rd, bool is_double) {
   if (!success()) return;
   // Only a freshly committed scalar has zeroes outside the inspected

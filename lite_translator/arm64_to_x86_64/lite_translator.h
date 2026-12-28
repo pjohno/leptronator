@@ -236,6 +236,10 @@ class LiteTranslator {
   // signalling-before-quiet order of two NaN sources in arithmetic. FP16 is not guarded.
   void FpNaNGuardSources(std::initializer_list<uint8_t> srcs, bool is_double, int lanes);
   void FpNaNGuardResult(uint8_t rd, bool is_double);
+  // Leptronator: FRINTA and FCVTAS/FCVTAU round ties away as trunc(x + copysign(pred(0.5), x)),
+  // which needs the addition to round to nearest: 0.5 + pred(0.5) is below 1 when MXCSR follows a
+  // directed FPCR.RMode. With such a mode the instruction runs in the interpreter.
+  void FpRoundNearestGuard();
 
   // Mirror host MXCSR cumulative exception bits into emulated_fpsr at ARM FPSR
   // positions. Called from every region-exit path: System V x86_64 ABI lets
@@ -253,6 +257,7 @@ class LiteTranslator {
   // Lanes per source: scalar 1, vector by Q and the element size.
   static int FpLanes(bool q, bool is_double) { return q ? (is_double ? 2 : 4) : (is_double ? 1 : 2); }
   void FpDataProc1(const Decoder::FpDataProc1Args& args) {
+    if (args.opcode == 0b001100) FpRoundNearestGuard();  // FRINTA
     FpDataProc1Lowering(args);
     if (args.opcode == 0b000011 && args.ftype <= 0b01) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FSQRT
   }
@@ -281,6 +286,9 @@ class LiteTranslator {
     const bool across_min_max = args.opcode == O::kFmaxv || args.opcode == O::kFminv ||
                                args.opcode == O::kFmaxnmv || args.opcode == O::kFminnmv;
     if (across_min_max && !args.is_fp16) FpNaNGuardSources({args.rn}, /*is_double=*/false, 4);  // .4S
+    if (args.opcode == O::kFrintaV || args.opcode == O::kFcvtasV || args.opcode == O::kFcvtauV) {
+      FpRoundNearestGuard();
+    }
     AdvSimdTwoRegMiscLowering(args);
     if (args.opcode == O::kFsqrtV && !args.is_fp16) FpNaNGuardResult(args.rd, args.size & 1);
   }

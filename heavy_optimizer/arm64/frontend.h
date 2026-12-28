@@ -1076,6 +1076,9 @@ class HeavyOptimizerFrontend {
   // Arm's positive one. Mirrors lite's FpNaNGuardSources/FpNaNGuardResult, which say more.
   void FpNaNGuardSources(std::initializer_list<uint8_t> srcs, bool is_double, int lanes);
   void FpNaNGuardResult(uint8_t rd, bool is_double);
+  // Leptronator: run ties-away rounding in the interpreter under a directed FPCR.RMode. Mirrors
+  // lite's FpRoundNearestGuard, which says more.
+  void FpRoundNearestGuard();
   // Flags of a test that is non-zero when one of the low `bytes` bytes of nan_mask is set.
   Register TestNaNMask(SimdReg nan_mask, int bytes);
   void ExitRegionIndirect(Register target);

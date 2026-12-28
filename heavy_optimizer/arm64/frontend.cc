@@ -1522,6 +1522,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
   const bool is_unsigned = (args.op == 0b001 || args.op == 0b101);
   auto* ir = builder_.ir();
 
+  if (ties_away) FpRoundNearestGuard();
   FpRegister xmm = GetVRegScalar(args.rn, is_double);
 
   // Fixed-point FCVTZS/FCVTZU (fbits != 0): pre-multiply the FP source by
@@ -12616,6 +12617,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
     }
     const bool is_unsigned =
         (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau);
+    FpRoundNearestGuard();
     const int32_t vn_off_a =
         GetVRegOffset(args.rn);
     FpRegister xn = AllocTempSimdReg();
@@ -16791,6 +16793,26 @@ void HeavyOptimizerFrontend::FpNaNGuardSources(std::initializer_list<uint8_t> sr
   builder_.StartBasicBlock(cont_bb);
 }
 
+void HeavyOptimizerFrontend::FpRoundNearestGuard() {
+  if (!success()) {
+    return;
+  }
+  Register fpcr = std::get<0>(Gen<x86_64::MovlRegOp>(
+      {.base = x86_64::kMachineRegRBP,
+       .disp = static_cast<int32_t>(offsetof(ThreadState, cpu.cached_fpcr))}));
+  Register flags = std::get<0>(Gen<x86_64::TestlRegImm>(fpcr, int32_t{3 << 22}));  // FPCR.RMode
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, exit_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
+  builder_.StartBasicBlock(exit_bb);
+  builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
+  builder_.StartBasicBlock(cont_bb);
+}
+
 void HeavyOptimizerFrontend::FpNaNGuardResult(uint8_t rd, bool is_double) {
   if (!success()) {
     return;
@@ -16840,6 +16862,7 @@ void HeavyOptimizerFrontend::FpNaNGuardResult(uint8_t rd, bool is_double) {
 static int FpLanes(bool q, bool is_double) { return q ? (is_double ? 2 : 4) : (is_double ? 1 : 2); }
 
 void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
+  if (args.opcode == 0b001100) FpRoundNearestGuard();  // FRINTA
   FpDataProc1Lowering(args);
   if (args.opcode == 0b000011 && args.ftype <= 0b01) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FSQRT
 }
@@ -16873,6 +16896,9 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
   const bool across_min_max = args.opcode == O::kFmaxv || args.opcode == O::kFminv ||
                              args.opcode == O::kFmaxnmv || args.opcode == O::kFminnmv;
   if (across_min_max && !args.is_fp16) FpNaNGuardSources({args.rn}, /*is_double=*/false, 4);  // .4S
+  if (args.opcode == O::kFrintaV || args.opcode == O::kFcvtasV || args.opcode == O::kFcvtauV) {
+    FpRoundNearestGuard();
+  }
   AdvSimdTwoRegMiscLowering(args);
   if (args.opcode == O::kFsqrtV && !args.is_fp16) FpNaNGuardResult(args.rd, args.size & 1);
 }

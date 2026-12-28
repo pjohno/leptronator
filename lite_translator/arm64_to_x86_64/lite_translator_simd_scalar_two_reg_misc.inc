@@ -307,6 +307,7 @@
         // suppress-inexact) used after the addend.
         if (!host_platform::kHasSSE4_2) { success_ = false; return; }
         const bool is_unsigned = (args.opcode == Opcode::kFcvtau);
+        FpRoundNearestGuard();
         const bool is_double = ((args.size & 1) != 0);
 
         SimdRegister xn = AllocTempSimdReg();

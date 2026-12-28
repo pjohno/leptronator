@@ -621,6 +621,11 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FpRoundingRegressionFrintHeavy) {
     return RunRoundingInstruction(insn, fallback);
   });
 }
+TEST_F(Arm64HeavyOptimizerFrontendTest, FpRoundingRegressionTiesAwayHeavy) {
+  fp_rounding_test::TiesAway(state_, [&](uint32_t insn, bool fallback) {
+    return RunRoundingInstruction(insn, fallback);
+  });
+}
 TEST_F(Arm64HeavyOptimizerFrontendTest, FpRoundingRegressionHalfArithmeticHeavy) {
   if (!host_platform::kHasF16C) GTEST_SKIP() << "F16C required";
   fp_rounding_test::HalfArithmetic(state_, [&](uint32_t insn, bool fallback) {

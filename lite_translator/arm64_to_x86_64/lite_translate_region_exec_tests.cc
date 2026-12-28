@@ -593,6 +593,16 @@ TEST_F(Arm64LiteTranslateRegionTest, FpRoundingRegressionFrintLite) {
     return RunRoundingInstruction(insn, fallback, true);
   });
 }
+TEST_F(Arm64LiteTranslateRegionTest, FpRoundingRegressionTiesAwayInterpreter) {
+  fp_rounding_test::TiesAway(state_, [&](uint32_t insn, bool fallback) {
+    return RunRoundingInstruction(insn, fallback, false);
+  });
+}
+TEST_F(Arm64LiteTranslateRegionTest, FpRoundingRegressionTiesAwayLite) {
+  fp_rounding_test::TiesAway(state_, [&](uint32_t insn, bool fallback) {
+    return RunRoundingInstruction(insn, fallback, true);
+  });
+}
 TEST_F(Arm64LiteTranslateRegionTest, FpRoundingRegressionHalfArithmeticInterpreter) {
   fp_rounding_test::HalfArithmetic(state_, [&](uint32_t insn, bool fallback) {
     return RunRoundingInstruction(insn, fallback, false);
