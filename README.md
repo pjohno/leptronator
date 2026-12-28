@@ -134,9 +134,9 @@ performance difference in either direction.
   - Digitalis's guest `libgui` stub, which reports success without doing
     anything.
 - CPU features are reported conservatively from one model (Cortex-A55
-  identity): fp, asimd, aes, pmull, sha1, sha2, crc32 and atomics. FP16,
-  dot product, RDM, LRCPC and the CPUID register interface are not
-  advertised yet.
+  identity): fp, asimd, aes, pmull, sha1, sha2, crc32, atomics and cpuid
+  (reads of the ID registers, which show the same features). FP16, dot
+  product, RDM and LRCPC are not advertised yet.
 - Vulkan is capped at 1.3 in the guest, with the coverage described above.
 - Performance has been measured only in small samples, and there is no
   sustained benchmarking yet.

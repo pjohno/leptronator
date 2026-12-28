@@ -151,10 +151,16 @@ x86_64 host. It covers:
     m berberis_arm64_host_tests
     frameworks/libs/binary_translation/leptronator/tools/run-host-tests.sh "$PWD" RESULTS_DIR
 
-**Baseline:** 3,795 run, 3,793 pass, 0 fail, 3 disabled upstream. The two
-skips are `FcmpHBailsWithoutF16C` and `FmaxvVecHBailsWithoutF16C`. They
-check the heavy tier's fallback on hosts *without* F16C, so they skip on
-every CPU tested so far (Coffee Lake, Zen 2).
+**Baseline (2026-12-28, Coffee Lake):** 3,920 run, 3,910 pass, 0 fail, 10
+skipped:
+- `FcmpHBailsWithoutF16C` and `FmaxvVecHBailsWithoutF16C` check the heavy
+  tier's fallback on hosts *without* F16C, and five software-FMA tests need
+  a host *without* FMA. Coffee Lake and Zen 2 have both.
+- `GuestThreadManager.AttachCurrentThreadDoesNotLeak` and
+  `.GlibcHostPthreadRecordSurvivesReattach` need a bionic build or an
+  unattached main thread.
+- `Arm64MmapNoreserveTest.UnrealSizedArena...` tests an opt-in policy. Run
+  it with `BERBERIS_FLAGS=android-mmap-noreserve`.
 
 To build for Android 14, the suite is 64-bit host only and uses Route A
 on the host as well: libc++ 18 builds of gtest, gmock and libbase, with

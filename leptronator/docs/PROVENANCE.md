@@ -21,6 +21,13 @@ From `android-16.0.0_r4` to `246557a3` there are 721 Digitalis commits:
 utzcoz (694), Artem Smirnov (24) and kuloPo (3). Their authorship is kept
 in the history.
 
+**Update of 2026-12-28.** Digitalis `android16` was merged up to
+`f0b31d1e75a6` (36 commits after `246557a3`: Allen Guarnes 16, 3265204 9,
+Jimbambuli 8, utzcoz 2, kuloPo 1). All seven files they add carry an
+Apache-2.0 header. They add no binary file and no material described as
+captured, harvested or verbatim; the test data changes are regenerated
+coverage and baseline tables.
+
 ## Licensing evidence for Digitalis
 
 1. **AOSP Berberis is Apache-2.0.** Upstream files carry AOSP Apache-2.0
@@ -326,7 +333,7 @@ recorded above, is unchanged.
 
 ## Our modifications
 
-Our changes are the commits after `246557a3` on `main`, each an ordinary
+Our changes are the commits on `main` that are not in Digitalis, each an ordinary
 reviewable commit by the project maintainer (`pjohno`). They were developed
 with AI assistance (Anthropic's Claude); most commits acknowledge this in a
 `Co-Authored-By` trailer, and [HISTORY.md](HISTORY.md) lists the AI-assisted
