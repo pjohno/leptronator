@@ -293,6 +293,15 @@ constexpr FeatureInsn kAdvertisedFeatureInsns[] = {
     {arm64::kHwcapAtomics, 0x7861707fU, "stuminlh w1, [x3]"},
     {arm64::kHwcapAtomics, 0xb861707fU, "stuminl w1, [x3]"},
     {arm64::kHwcapAtomics, 0xf861707fU, "stuminl x1, [x3]"},
+    {arm64::kHwcapCpuid, 0xd5380000U, "mrs x0, MIDR_EL1"},
+    {arm64::kHwcapCpuid, 0xd53800a0U, "mrs x0, MPIDR_EL1"},
+    {arm64::kHwcapCpuid, 0xd53800c0U, "mrs x0, REVIDR_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380400U, "mrs x0, ID_AA64PFR0_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380420U, "mrs x0, ID_AA64PFR1_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380500U, "mrs x0, ID_AA64DFR0_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380600U, "mrs x0, ID_AA64ISAR0_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380620U, "mrs x0, ID_AA64ISAR1_EL1"},
+    {arm64::kHwcapCpuid, 0xd5380700U, "mrs x0, ID_AA64MMFR0_EL1"},
 };
 
 sigjmp_buf g_sigill_jmp;

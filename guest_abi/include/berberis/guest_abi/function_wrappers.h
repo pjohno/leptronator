@@ -112,26 +112,6 @@ class TrampolineFuncGenerator<Res(Args...), kCallingConventionsVariant> {
   template <typename Func, typename std::size_t... I>
   static void FuncImpl(Func func, ThreadState* state, std::index_sequence<I...>) {
     GuestParamsValues<Func, kCallingConventionsVariant> params(state);
-    // region digitalis - extraction mismatch check
-#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
-    if constexpr (sizeof...(Args) > 0) {
-      if constexpr (std::is_pointer_v<std::tuple_element_t<0, std::tuple<Args...>>>) {
-        auto* params_ptr = params.template debug_params_addr<0>();
-        auto gt0 = params.template get<0>();
-        auto extracted_guest = ToGuestAddr(gt0);
-        if (extracted_guest != state->cpu.x[0]) {
-          auto byte_diff = (const char*)params_ptr - (const char*)state->cpu.x;
-          TRACE_AND_ALOGE("MISMATCH: x0=0x%lx extracted=0x%lx val_at_ptr=0x%lx byte_diff=%ld nargs=%zu",
-              (unsigned long)state->cpu.x[0],
-              (unsigned long)extracted_guest,
-              (unsigned long)*reinterpret_cast<const uint64_t*>(params_ptr),
-              (long)byte_diff,
-              sizeof...(Args));
-        }
-      }
-    }
-#endif
-    // endregion
     if constexpr (std::is_same_v<Res, void>) {
       func(GetGuestArgument<std::tuple_element_t<I, std::tuple<Args...>>,
                             kCallingConventionsVariant>(params.template get<I>())...);

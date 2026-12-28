@@ -21,11 +21,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 #include <sys/mman.h>
 #include <unistd.h>
+#include <xmmintrin.h>
 
 #include "berberis/assembler/machine_code.h"
 #include "berberis/backend/x86_64/code_gen.h"
@@ -901,6 +904,30 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, AddsImmW32CarryOut) {
   EXPECT_TRUE(state_.cpu.flags & CPUState::kFlagZero);
   EXPECT_FALSE(state_.cpu.flags & CPUState::kFlagNegative);
   EXPECT_FALSE(state_.cpu.flags & CPUState::kFlagOverflow);
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, CmnImmPreservesNZCVAtWrapAndOverflow) {
+  for (bool wide : {false, true}) {
+    const uint64_t mask = wide ? UINT64_MAX : UINT32_MAX;
+    const uint64_t sign = (mask >> 1) + 1;
+    for (uint32_t k : {0u, 11u, 0xfffu << 12}) {
+      uint32_t imm = k > 4095 ? k >> 12 : k;
+      uint32_t code[] = {(wide ? AddsImmX(31, 1, imm) : AddsImmW(31, 1, imm)) |
+                         (k > 4095 ? 1u << 22 : 0u)};
+      for (uint64_t x : {mask - k, mask - k + 1, mask - k + 2, sign - 1, sign, uint64_t{0}}) {
+        x &= mask;
+        state_.cpu.x[1] = x | ~mask;
+        state_.cpu.insn_addr = ToGuestAddr(code);
+        ASSERT_TRUE(RunOneInstruction(&state_, ToGuestAddr(code) + sizeof(code)));
+        const auto result = (x + k) & mask;
+        EXPECT_EQ(state_.cpu.x[1], x | ~mask);
+        EXPECT_EQ(bool(state_.cpu.flags & CPUState::kFlagNegative), bool(result & sign));
+        EXPECT_EQ(bool(state_.cpu.flags & CPUState::kFlagZero), result == 0);
+        EXPECT_EQ(bool(state_.cpu.flags & CPUState::kFlagCarry), result < x);
+        EXPECT_EQ(bool(state_.cpu.flags & CPUState::kFlagOverflow), x < sign && result >= sign);
+      }
+    }
+  }
 }
 
 // CMP (SUBS to XZR): flags set, result discarded, x[0] untouched.
@@ -2502,6 +2529,172 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, BranchCondOnSetterHostFlags) {
   }
 }
 
+TEST_F(Arm64HeavyOptimizerFrontendTest, UnsignedCompareNZCVRequiresProvenBound) {
+  auto check = [](std::initializer_list<uint32_t> code, bool expect_fold, bool local = false) {
+    Arena arena;
+    x86_64::MachineIR ir(&arena);
+    HeavyOptimizerFrontend frontend(&ir, ToGuestAddr(code.begin()));
+    SemanticsPlayer player(&frontend);
+    Decoder decoder(&player);
+    while (frontend.GetInsnAddr() < ToGuestAddr(code.end())) {
+      frontend.StartInsn();
+      auto size = decoder.Decode(ToHostAddr<const uint16_t>(frontend.GetInsnAddr()));
+      ASSERT_TRUE(frontend.success());
+      frontend.IncrementInsnAddr(size);
+    }
+    frontend.Finalize(frontend.GetInsnAddr());
+    unsigned folded = 0;
+    unsigned comparisons = 0;
+    for (auto* bb : ir.bb_list()) {
+      const MachineInsn* lhs = nullptr;
+      const MachineInsn* rhs = nullptr;
+      for (auto* insn : bb->insn_list()) {
+        if (insn->opcode() == kMachineOpMovlRegImm &&
+            x86_64::AsMachineInsnX86_64(insn)->imm() == CPUState::kFlagNegative) {
+          ++folded;
+        }
+        if (local &&
+            (insn->opcode() == kMachineOpCmplRegReg || insn->opcode() == kMachineOpCmpqRegReg)) {
+          ++comparisons;
+          for (const auto* get : {lhs, rhs}) {
+            ASSERT_NE(get, nullptr);
+            ASSERT_EQ(get->opcode(), kMachineOpMovqRegMemBaseDisp);
+            EXPECT_EQ(get->RegAt(1), x86_64::kMachineRegRBP);
+          }
+          EXPECT_EQ(lhs->RegAt(0), insn->RegAt(0));
+          EXPECT_EQ(rhs->RegAt(0), insn->RegAt(1));
+        }
+        lhs = rhs;
+        rhs = insn;
+      }
+    }
+    if (local) EXPECT_EQ(comparisons, 2u);
+    EXPECT_EQ(folded, expect_fold ? 1u : 0u);
+  };
+  constexpr uint32_t load = LdrhWuoff(1, 3, 0);
+  constexpr uint32_t add = AddImmX(0, 0, 1);
+  constexpr uint32_t cmp = SubsRegX(31, 0, 1);
+  constexpr uint32_t lo = Bcond(kCondCC, 8);
+  check({load, add, cmp, lo}, true, true);
+  check({LdrbWuoff(1, 3, 0), SubsRegW(31, 0, 1), Bcond(kCondCS, 8)}, true, true);
+  check({LdrWuoff(1, 3, 0), cmp, lo}, true);
+  check({CmpImmX(0, 42), lo}, true);
+  check({AddsImmX(31, 0, 42), lo}, false);                    // CMN -> CMP #-42
+  check({LdrWuoff(1, 3, 0), SubsRegW(31, 0, 1), lo}, false);  // bit 31 unknown
+  check({LdrXuoff(1, 3, 0), cmp, lo}, false);
+  check({load, AddImmX(1, 2, 1), cmp, lo}, false);  // bound overwritten
+  check({CbzX(2, 8), load, cmp, lo}, false);        // alternate entry at CMP
+  check({CbzX(2, 12), load, cmp, lo}, false);       // alternate entry at B.LO
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, UnsignedCompareNZCVBothEdges) {
+  uint16_t limit = 65535;
+  for (bool wide : {false, true}) {
+    for (uint8_t cond : {kCondCC, kCondCS}) {
+      const uint32_t cmp = wide ? SubsRegX(31, 0, 1) : SubsRegW(31, 0, 1);
+      const uint32_t code[] = {
+          LdrhWuoff(1, 3, 0), AddImmX(0, 0, 1), cmp, Bcond(cond, 8), MovzX(9, 1), MovzX(10, 2)};
+      const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+      const uint64_t sign = uint64_t{1} << (wide ? 63 : 31);
+      const uint64_t values[] = {0, 65534, 65535, 65536, sign, UINT64_MAX};
+      for (uint64_t lhs : values) {
+        state_.cpu.x[0] = lhs - 1;
+        state_.cpu.x[3] = ToGuestAddr(&limit) | (0xa5ULL << 56);
+        state_.cpu.x[9] = 0;
+        state_.cpu.flags = kFlagsNZCVMask;
+        ASSERT_EQ(RunRegion(&state_, code, end), end);
+        EXPECT_EQ(state_.cpu.x[0], lhs);
+        EXPECT_EQ(state_.cpu.x[1], limit);
+        const auto nzcv = ExpectedNZCV({cmp, wide, FlagSetterCase::kSub}, lhs, limit);
+        EXPECT_EQ(state_.cpu.flags, nzcv);
+        EXPECT_EQ(state_.cpu.x[9] == 0, (cond == kCondCC) == (lhs < limit));
+      }
+    }
+  }
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, UnsignedCompareNZCVDirectEntries) {
+  for (int offset : {8, 12}) {
+    const uint32_t code[] = {CbzX(2, offset),
+                             LdrhWuoff(1, 3, 0),
+                             SubsRegX(31, 0, 1),
+                             Bcond(kCondCC, 8),
+                             MovzX(9, 1),
+                             MovzX(10, 2)};
+    const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+    state_.cpu.x[0] = 0;
+    state_.cpu.x[1] = UINT64_MAX;
+    state_.cpu.x[2] = 0;
+    state_.cpu.x[9] = 0;
+    state_.cpu.flags = CPUState::kFlagOverflow;
+    ASSERT_EQ(RunRegion(&state_, code, end), end);
+    EXPECT_EQ(state_.cpu.x[9], 0u);
+    EXPECT_EQ(state_.cpu.flags, offset == 8 ? 0 : static_cast<int>(CPUState::kFlagOverflow));
+  }
+}
+
+// The guest compare's operands have already been read when the integer
+// arithmetic runs. A later write to X0 must not change the branch or NZCV.
+TEST_F(Arm64HeavyOptimizerFrontendTest, BranchCondAfterIndependentArithmetic) {
+  static const uint32_t code[] = {
+      SubsRegX(31, 0, 1),
+      AddImmX(0, 0, 1),
+      MaddX(3, 4, 5, 3),
+      Bcond(kCondNE, 8),
+      MovzX(6, 1),
+      MovzX(7, 2),
+  };
+  const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+  for (uint64_t b : {0u, 1u}) {
+    state_.cpu.x[0] = 0;
+    state_.cpu.x[1] = b;
+    state_.cpu.x[3] = 10;
+    state_.cpu.x[4] = 3;
+    state_.cpu.x[5] = 7;
+    state_.cpu.x[6] = 0;
+    ASSERT_EQ(RunRegion(&state_, code, end), end);
+    EXPECT_EQ(state_.cpu.x[0], 1u);
+    EXPECT_EQ(state_.cpu.x[3], 31u);
+    EXPECT_EQ(state_.cpu.x[6], b == 0 ? 1u : 0u);
+    EXPECT_EQ(state_.cpu.flags,
+              b == 0 ? CPUState::kFlagZero | CPUState::kFlagCarry : CPUState::kFlagNegative);
+  }
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, BranchCondDelayRequiresSameBlockAndNoFlagUse) {
+  auto check = [](std::initializer_list<uint32_t> code, int expected_loads) {
+    Arena arena;
+    x86_64::MachineIR ir(&arena);
+    HeavyOptimizerFrontend frontend(&ir, ToGuestAddr(code.begin()));
+    SemanticsPlayer player(&frontend);
+    Decoder decoder(&player);
+    while (frontend.GetInsnAddr() < ToGuestAddr(code.end())) {
+      frontend.StartInsn();
+      auto size = decoder.Decode(ToHostAddr<const uint16_t>(frontend.GetInsnAddr()));
+      ASSERT_TRUE(frontend.success());
+      frontend.IncrementInsnAddr(size);
+    }
+    frontend.Finalize(frontend.GetInsnAddr());
+    int loads = 0;
+    for (auto* bb : ir.bb_list()) {
+      for (auto* insn : bb->insn_list()) {
+        loads += insn->opcode() == kMachineOpMovwRegMemBaseDisp;
+      }
+    }
+    EXPECT_EQ(loads, expected_loads);
+  };
+  constexpr uint32_t cmp = SubsRegX(31, 0, 1);
+  constexpr uint32_t add = AddImmX(2, 2, 1);
+  constexpr uint32_t madd = MaddX(3, 4, 5, 3) & 0x7fffffffu;
+  constexpr uint32_t bne = Bcond(kCondNE, 8);
+  check({cmp, add, madd, bne}, 0);
+  check({cmp, add, madd, UbfmW(4, 3, 2, 5), UbfmW(5, 3, 5, 11), madd, bne}, 0);
+  check({AndsImmX(31, 0, 0, 0), add, Bcond(kCondEQ, 8)}, 0);
+  check({CbzX(4, 8), cmp, add, madd, bne}, 1);   // Entry after the compare.
+  check({cmp, add, LdrXuoff(3, 1, 0), bne}, 1);  // Recovery needs NZCV.
+  check({cmp, add, CselX(2, 3, 4, kCondEQ), madd, bne}, 2);
+}
+
 // CBZ taken: X0 == 0 -> branch over code[2].
 TEST_F(Arm64HeavyOptimizerFrontendTest, CompareAndBranchCbzTaken) {
   static const uint32_t code[] = {
@@ -3968,6 +4161,95 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, LdrswLiteralSignExtends) {
   EXPECT_EQ(state_.cpu.x[0], uint64_t{0xFFFFFFFF80000000ULL});  // sign-extended
 }
 
+// Inspect the memory operands before the backend's dead-code pass. Even when
+// the address calculation is shared, the two fault PCs must remain distinct.
+TEST_F(Arm64HeavyOptimizerFrontendTest, ReuseMaskedBaseOnlyOnDominatedAccesses) {
+  auto check = [](std::initializer_list<uint32_t> code, bool share, bool pair = false) {
+    Arena arena;
+    x86_64::MachineIR ir(&arena);
+    const GuestAddr end = ToGuestAddr(code.begin()) + code.size() * sizeof(uint32_t);
+    HeavyOptimizerFrontend frontend(&ir, ToGuestAddr(code.begin()));
+    SemanticsPlayer player(&frontend);
+    Decoder decoder(&player);
+    while (frontend.GetInsnAddr() < end) {
+      frontend.StartInsn();
+      auto size = decoder.Decode(ToHostAddr<const uint16_t>(frontend.GetInsnAddr()));
+      ASSERT_TRUE(frontend.success());
+      frontend.IncrementInsnAddr(size);
+    }
+    frontend.Finalize(end);
+    MachineReg bases[2];
+    GuestAddr pcs[2] = {};
+    unsigned count = 0;
+    for (auto* bb : ir.bb_list()) {
+      for (auto* insn : bb->insn_list()) {
+        const auto* recovery = insn->recovery_bb();
+        if (!recovery) continue;
+        ASSERT_LT(count, 2u);
+        ASSERT_TRUE(recovery->is_recovery());
+        const auto* exit = recovery->insn_list().back();
+        ASSERT_EQ(exit->opcode(), kMachineOpPseudoJump);
+        pcs[count] = static_cast<const PseudoJump*>(exit)->target();
+        const auto opcode = insn->opcode();
+        const bool store = opcode == kMachineOpMovqMemBaseDispReg ||
+                           opcode == kMachineOpMovwMemBaseDispReg ||
+                           opcode == kMachineOpMovbMemBaseDispReg;
+        bases[count++] = insn->RegAt(store ? 0 : 1);
+      }
+    }
+    ASSERT_EQ(count, 2u);
+    // SplitBasicBlock can place the first access after the second in the list.
+    if (pcs[0] > pcs[1]) std::swap(pcs[0], pcs[1]);
+    EXPECT_EQ(pcs[0], end - (pair ? 4 : 8));
+    EXPECT_EQ(pcs[1], end - 4);
+    EXPECT_EQ(bases[0] == bases[1], share);
+  };
+  constexpr uint32_t save = OrrRegX(1, 31, 0);  // MOV X1, X0
+  constexpr uint32_t load = LdrXuoff(0, 0, 0);
+  constexpr uint32_t store = StrXuoff(2, 1, 0);
+  check({save, load, store}, true);
+  check({LdrXuoff(3, 1, 1), store}, true);
+  check({LdrhWuoff(3, 1, 1), StrbWuoff(2, 1, 0)}, true);
+  check({LdrbWuoff(3, 1, 0), StrhWuoff(2, 1, 1)}, true);
+  check({LdrbWuoff(1, 1, 0), StrhWuoff(2, 1, 1)}, false);
+  check({LdpX(1, 2, 1, 1)}, true, true);
+  check({StpX(1, 2, 1, 0)}, true, true);
+  check({save & 0x7fffffffu, load, store}, false);  // MOV W1, W0
+  check({save, LdrXuoff(1, 0, 0), store}, false);   // Saved address overwritten.
+  check({load, StrXuoff(2, 0, 0)}, false);          // Load advances the base.
+  check({CbzX(3, 8), save, load, store}, false);    // Jump past the MOV.
+  check({CbzX(3, 12), save, load, store}, false);   // Jump directly to STR.
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, ReverseTaggedLinksKeepsOriginalPointers) {
+  static const uint32_t code[] = {
+      OrrRegX(1, 31, 0),  // MOV X1, X0
+      LdrXuoff(0, 0, 0),
+      StrXuoff(2, 1, 0),
+      OrrRegX(2, 31, 1),  // MOV X2, X1
+      CbnzX(0, -16),
+  };
+  uint64_t links[3];
+  const uint64_t first = ToGuestAddr(&links[0]) | (0xa1ULL << 56);
+  const uint64_t second = ToGuestAddr(&links[1]) | (0xb2ULL << 56);
+  const uint64_t third = ToGuestAddr(&links[2]) | (0xc3ULL << 56);
+  links[0] = second;
+  links[1] = third;
+  links[2] = 0;
+  state_.cpu.x[0] = first;
+  state_.cpu.x[2] = 0;
+  state_.cpu.flags = CPUState::kFlagCarry | CPUState::kFlagNegative;
+  const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+  ASSERT_EQ(RunRegion(&state_, code, end), end);
+  EXPECT_EQ(links[0], 0u);
+  EXPECT_EQ(links[1], first);
+  EXPECT_EQ(links[2], second);
+  EXPECT_EQ(state_.cpu.x[0], 0u);
+  EXPECT_EQ(state_.cpu.x[1], third);
+  EXPECT_EQ(state_.cpu.x[2], third);
+  EXPECT_EQ(state_.cpu.flags, CPUState::kFlagCarry | CPUState::kFlagNegative);
+}
+
 // A multi-instruction region exercising GenCode's CheckMachineIR: LDR; ADD; then
 // a bail (RBIT). The load + add translate; the bit-reverse bails.
 TEST_F(Arm64HeavyOptimizerFrontendTest, LoadAddThenBailRegion) {
@@ -3990,6 +4272,236 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, LoadAddThenBailRegion) {
 // Conditional select (CSEL / CSINC / CSINV / CSNEG). Each region seeds NZCV with
 // a CMP (SUBS to XZR), then runs the conditional select and asserts X3.
 //
+
+// Inspect the frontend before the backend can forward context loads. Only
+// the direct branch target needs a reload. CSET needs no LEA either.
+TEST_F(Arm64HeavyOptimizerFrontendTest, CselReusesLocalFlags) {
+  static const uint32_t code[] = {
+      AndsImmX(31, 0, 0, 0),
+      CselX(3, 1, 2, kCondEQ),
+      CmpImmX(0, 1),
+      CselX(4, 1, 2, kCondHI),
+      CmpImmX(0, 1),
+      CsincX(5, 1, 2, kCondNE),
+      SubsRegW(2, 0, 1),
+      CsincX(2, 1, 2, kCondGE) & 0x7fff'ffffu,
+      AndsImmX(7, 0, 0, 7),
+      CsincX(8, 31, 31, kCondNE),
+      CbzX(0, 8),
+      CmpImmX(0, 1),
+      CselX(6, 1, 2, kCondEQ),
+  };
+  Arena arena;
+  x86_64::MachineIR ir(&arena);
+  HeavyOptimizerFrontend frontend(&ir, ToGuestAddr(code));
+  SemanticsPlayer player(&frontend);
+  Decoder decoder(&player);
+  while (frontend.GetInsnAddr() < ToGuestAddr(code) + sizeof(code)) {
+    frontend.StartInsn();
+    auto size = decoder.Decode(ToHostAddr<const uint16_t>(frontend.GetInsnAddr()));
+    ASSERT_TRUE(frontend.success());
+    frontend.IncrementInsnAddr(size);
+  }
+  // A MOVQ load has only one address. Poison its unused second displacement
+  // to ensure the fusion check never treats that field as an NZCV access.
+  for (auto* bb : ir.bb_list()) {
+    for (auto* insn : bb->insn_list()) {
+      if (insn->opcode() == kMachineOpMovqRegMemBaseDisp) {
+        x86_64::AsMachineInsnX86_64(insn)->set_disp2(offsetof(ThreadState, cpu.flags));
+      }
+    }
+  }
+  frontend.Finalize(frontend.GetInsnAddr());
+  int loads = 0;
+  int stores = 0;
+  int increments = 0;
+  for (auto* bb : ir.bb_list()) {
+    for (auto* insn : bb->insn_list()) {
+      loads += insn->opcode() == kMachineOpMovwRegMemBaseDisp;
+      stores += insn->opcode() == kMachineOpMovwMemBaseDispReg;
+      increments += insn->opcode() == kMachineOpLeaqRegMemBaseDisp;
+    }
+  }
+  EXPECT_EQ(loads, 1);
+  EXPECT_EQ(stores, 6);
+  EXPECT_EQ(increments, 2);
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, CsincReadsWritebackAndPreservesNZCV) {
+  const FlagSetterCase setters[] = {
+      {SubsRegX(2, 0, 1), true, FlagSetterCase::kSub},
+      {SubsRegW(2, 0, 1), false, FlagSetterCase::kSub},
+      {AddsRegW(2, 0, 1), false, FlagSetterCase::kAdd},
+      {AndsRegX(2, 0, 1), true, FlagSetterCase::kAnd},
+  };
+  const uint64_t values[] = {0, 1, 0x7fff'ffff, 0x8000'0000, UINT32_MAX, 1ULL << 63, UINT64_MAX};
+  for (const auto& setter : setters) {
+    const uint32_t encoding_mask = setter.is_64bit ? UINT32_MAX : 0x7fff'ffffu;
+    const uint64_t mask = setter.is_64bit ? UINT64_MAX : UINT32_MAX;
+    for (uint8_t cond = kCondEQ; cond < kCondAL; ++cond) {
+      const uint32_t code[] = {setter.insn, CsincX(2, 3, 2, cond) & encoding_mask};
+      const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+      MachineCode mc;
+      auto [stop, ok, n] =
+          HeavyOptimizeRegion(ToGuestAddr(code), &mc, HeavyOptimizeParams{.end_pc = end});
+      ASSERT_TRUE(ok);
+      ASSERT_EQ(stop, end);
+      ASSERT_EQ(n, 2u);
+      ScopedExecRegion exec(&mc);
+      for (uint64_t a : values) {
+        for (uint64_t b : values) {
+          state_.cpu.insn_addr = ToGuestAddr(code);
+          state_.cpu.x[0] = a;
+          state_.cpu.x[1] = b;
+          state_.cpu.x[2] = 42;
+          state_.cpu.x[3] = 0xaaaa'bbbb'cccc'ddddULL;
+          TestingRunGeneratedCode(&state_, exec.get(), end);
+          const uint64_t result = setter.op == FlagSetterCase::kSub   ? a - b
+                                  : setter.op == FlagSetterCase::kAdd ? a + b
+                                                                      : a & b;
+          const uint16_t nzcv = ExpectedNZCV(setter, a, b);
+          const bool take = ArmConditionHolds(cond,
+                                              nzcv & CPUState::kFlagNegative,
+                                              nzcv & CPUState::kFlagZero,
+                                              nzcv & CPUState::kFlagCarry,
+                                              nzcv & CPUState::kFlagOverflow);
+          EXPECT_EQ(state_.cpu.x[2], (take ? state_.cpu.x[3] : result + 1) & mask);
+          EXPECT_EQ(state_.cpu.flags, nzcv);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, CsetDirectEntryUsesIncomingFlags) {
+  static const uint32_t code[] = {
+      CbzX(0, 8),
+      AndsImmX(1, 0, 0, 7),
+      CsincX(3, 31, 31, kCondNE),  // CSET X3, EQ
+  };
+  const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+  for (uint64_t x : {0u, 1u, 256u}) {
+    state_.cpu.x[0] = x;
+    state_.cpu.x[1] = 42;
+    state_.cpu.flags = CPUState::kFlagCarry;
+    ASSERT_EQ(RunRegion(&state_, code, end), end);
+    EXPECT_EQ(state_.cpu.x[1], x == 0 ? 42 : (x & 255));
+    EXPECT_EQ(state_.cpu.x[3], x == 256 ? 1u : 0u);
+    const uint16_t nzcv = x == 0 ? CPUState::kFlagCarry : x == 256 ? CPUState::kFlagZero : 0;
+    EXPECT_EQ(state_.cpu.flags, nzcv);
+  }
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, CselPreservesTstAndCmpFlags) {
+  static const uint32_t code[] = {
+      AndsImmX(31, 0, 0, 0),
+      CselX(3, 1, 2, kCondEQ),
+      CmpImmX(0, 1),
+      CselX(4, 1, 2, kCondHI),
+      CselX(5, 1, 2, kCondCS),
+  };
+  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
+  for (uint64_t x = 0; x <= 2; ++x) {
+    state_.cpu.x[0] = x;
+    state_.cpu.x[1] = 11;
+    state_.cpu.x[2] = 22;
+    ASSERT_EQ(RunRegion(&state_, code, end_pc), end_pc);
+    EXPECT_EQ(state_.cpu.x[3], (x & 1) ? 22u : 11u);
+    EXPECT_EQ(state_.cpu.x[4], x > 1 ? 11u : 22u);
+    EXPECT_EQ(state_.cpu.x[5], x >= 1 ? 11u : 22u);
+    EXPECT_EQ(state_.cpu.flags,
+              (x == 0 ? CPUState::kFlagNegative : CPUState::kFlagCarry) |
+                  (x == 1 ? CPUState::kFlagZero : 0));
+  }
+}
+
+TEST_F(Arm64HeavyOptimizerFrontendTest, JumpDirectlyToCselUsesSavedFlags) {
+  static const uint32_t code[] = {CbzX(0, 8), CmpImmX(0, 1), CselX(3, 1, 2, kCondEQ)};
+  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
+  for (uint64_t x = 0; x <= 1; ++x) {
+    state_.cpu.x[0] = x;
+    state_.cpu.x[1] = 11;
+    state_.cpu.x[2] = 22;
+    state_.cpu.flags = CPUState::kFlagNegative;
+    ASSERT_EQ(RunRegion(&state_, code, end_pc), end_pc);
+    EXPECT_EQ(state_.cpu.x[3], x == 0 ? 22u : 11u);
+    EXPECT_EQ(state_.cpu.flags,
+              x == 0 ? CPUState::kFlagNegative : CPUState::kFlagZero | CPUState::kFlagCarry);
+  }
+}
+
+// Resolve the jump to CSEL first, then the jump to the NOPs sharing its
+// first host instruction. Both entries must skip CMP and use the incoming NZCV.
+TEST_F(Arm64HeavyOptimizerFrontendTest, JumpToNopsAndCselShareSplitPoint) {
+  static const uint32_t code[] = {
+      CbzX(0, 20), CbzX(1, 8), CmpImmX(2, 1), 0xd503201f, 0xd503201f, CselX(3, 4, 5, kCondEQ)};
+  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
+  for (int path = 0; path < 3; ++path) {
+    state_.cpu.x[0] = path != 0;
+    state_.cpu.x[1] = path != 1;
+    state_.cpu.x[2] = 1;
+    state_.cpu.x[4] = 11;
+    state_.cpu.x[5] = 22;
+    state_.cpu.flags = CPUState::kFlagNegative;
+    ASSERT_EQ(RunRegion(&state_, code, end_pc), end_pc);
+    EXPECT_EQ(state_.cpu.x[3], path == 2 ? 11u : 22u);
+    EXPECT_EQ(state_.cpu.flags,
+              path == 2 ? CPUState::kFlagZero | CPUState::kFlagCarry : CPUState::kFlagNegative);
+  }
+}
+
+// One region per condition, exercised with every NZCV combination. High
+// input bits are nonzero and the W-form increment wraps to zero. CSET and
+// CSETM aliases exercise XZR, and the final selections overwrite a source.
+TEST_F(Arm64HeavyOptimizerFrontendTest, CselFamilyAllConditionsAllFlags) {
+  constexpr uint32_t kWMask = 0x7fffffffu;  // Clear sf in the X-form encoding.
+  constexpr uint64_t a = 0x9876543287654321ULL;
+  constexpr uint64_t b = 0x55aa55aaffffffffULL;
+  for (uint8_t cond = 0; cond < 16; ++cond) {
+    const uint32_t code[] = {CselX(3, 1, 2, cond),
+                             CsincX(4, 1, 2, cond),
+                             CsinvX(5, 1, 2, cond),
+                             CsnegX(6, 1, 2, cond),
+                             CselX(7, 1, 2, cond) & kWMask,
+                             CsincX(8, 1, 2, cond) & kWMask,
+                             CsinvX(9, 1, 2, cond) & kWMask,
+                             CsnegX(10, 1, 2, cond) & kWMask,
+                             CsincX(11, 31, 31, cond),
+                             CsinvX(12, 31, 31, cond),
+                             CselX(1, 1, 2, cond) & kWMask,
+                             CsnegX(2, 31, 2, cond)};
+    GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
+    MachineCode mc;
+    auto [stop, ok, count] =
+        HeavyOptimizeRegion(ToGuestAddr(code), &mc, HeavyOptimizeParams{.end_pc = end_pc});
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(stop, end_pc);
+    ASSERT_EQ(count, sizeof(code) / sizeof(code[0]));
+    ScopedExecRegion exec(&mc);
+    for (uint8_t nzcv = 0; nzcv < 16; ++nzcv) {
+      SCOPED_TRACE(::testing::Message() << "cond=" << int{cond} << " nzcv=" << int{nzcv});
+      bool n = nzcv & 8, z = nzcv & 4, c = nzcv & 2, v = nzcv & 1;
+      bool take = cond >= kCondAL || ArmConditionHolds(cond, n, z, c, v);
+      uint16_t flags = (n ? CPUState::kFlagNegative : 0) | (z ? CPUState::kFlagZero : 0) |
+                       (c ? CPUState::kFlagCarry : 0) | (v ? CPUState::kFlagOverflow : 0);
+      state_.cpu.flags = flags;
+      state_.cpu.x[1] = a;
+      state_.cpu.x[2] = b;
+      state_.cpu.insn_addr = ToGuestAddr(code);
+      TestingRunGeneratedCode(&state_, exec.get(), end_pc);
+      EXPECT_EQ(state_.cpu.flags, flags);
+      const uint64_t expected[] = {take ? a : b, take ? a : b + 1, take ? a : ~b, take ? a : 0 - b};
+      for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(state_.cpu.x[3 + i], expected[i]);
+        EXPECT_EQ(state_.cpu.x[7 + i], static_cast<uint32_t>(expected[i]));
+      }
+      EXPECT_EQ(state_.cpu.x[11], take ? 0u : 1u);
+      EXPECT_EQ(state_.cpu.x[12], take ? uint64_t{0} : ~uint64_t{0});
+      EXPECT_EQ(state_.cpu.x[1], static_cast<uint32_t>(expected[0]));
+      EXPECT_EQ(state_.cpu.x[2], take ? uint64_t{0} : 0 - b);
+    }
+  }
+}
 
 // CSEL EQ, condition met: X0==5, CMP X0,#5 -> Z=1, CSEL selects X1 (true case).
 TEST_F(Arm64HeavyOptimizerFrontendTest, CselEqTaken) {
@@ -4565,14 +5077,6 @@ constexpr uint32_t FsqrtVec(bool dbl, bool q, uint8_t rd, uint8_t rn) {
   return AdvSimdTwoRegMisc(q, /*u=*/true, /*size=*/static_cast<uint8_t>(0b10 | dbl),
                            /*opcode=*/0b11111, rd, rn);
 }
-constexpr uint32_t FrecpeVec(bool dbl, bool q, uint8_t rd, uint8_t rn) {
-  return AdvSimdTwoRegMisc(q, /*u=*/false, /*size=*/static_cast<uint8_t>(0b10 | dbl),
-                           /*opcode=*/0b11101, rd, rn);
-}
-constexpr uint32_t FrsqrteVec(bool dbl, bool q, uint8_t rd, uint8_t rn) {
-  return AdvSimdTwoRegMisc(q, /*u=*/true, /*size=*/static_cast<uint8_t>(0b10 | dbl),
-                           /*opcode=*/0b11101, rd, rn);
-}
 // FCVTL (opcode=10111, U=0) / FCVTN (opcode=10110, U=0), size=01 = FP32<->FP64.
 // Q selects FCVTL2/FCVTN2 (high-half variant).
 constexpr uint32_t FcvtlVec(bool q, uint8_t rd, uint8_t rn) {
@@ -4715,10 +5219,6 @@ static_assert(FnegVec(true, true, 0, 1) == 0x6EE0F820u);    // fneg v0.2d, v1.2d
 static_assert(FsqrtVec(false, true, 0, 1) == 0x6EA1F820u);  // fsqrt v0.4s, v1.4s
 static_assert(FsqrtVec(true, true, 0, 1) == 0x6EE1F820u);   // fsqrt v0.2d, v1.2d
 static_assert(FsqrtVec(false, false, 0, 1) == 0x2EA1F820u); // fsqrt v0.2s, v1.2s
-static_assert(FrecpeVec(false, true, 0, 1) == 0x4EA1D820u); // frecpe v0.4s, v1.4s
-static_assert(FrsqrteVec(false, true, 0, 1) == 0x6EA1D820u);// frsqrte v0.4s, v1.4s
-static_assert(FrecpeVec(true, true, 0, 1) == 0x4EE1D820u);  // frecpe v0.2d, v1.2d
-static_assert(FrsqrteVec(true, true, 0, 1) == 0x6EE1D820u); // frsqrte v0.2d, v1.2d
 static_assert(FcvtlVec(false, 0, 1) == 0x0E617820u);        // fcvtl v0.2d, v1.2s
 static_assert(FcvtlVec(true, 0, 1) == 0x4E617820u);         // fcvtl2 v0.2d, v1.4s
 static_assert(FcvtnVec(false, 0, 1) == 0x0E616820u);        // fcvtn v0.2s, v1.2d
@@ -7328,6 +7828,24 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmulVec4S) {
 }
 
 // FDIV v0.2d, v1.2d, v2.2d (U=1, FP64): per-lane double divide.
+TEST_F(Arm64HeavyOptimizerFrontendTest, InactiveFpLanesKeepFpsr) {
+  static const uint32_t code[] = {FdivVec(/*dbl=*/false, /*q=*/false, 0, 1, 2)};
+  SetV128(&state_, 1, 0x3f8000003f800000ULL, 0x7f80000100000000ULL);
+  SetV128(&state_, 2, 0x3f8000003f800000ULL, 0u);
+  const GuestAddr end = ToGuestAddr(code) + sizeof(code);
+  const auto saved = _mm_getcsr();
+  _mm_setcsr(0x1f80);
+  bool ok = false;
+  const auto pc = RunRegion(&state_, code, end, &ok);
+  const auto invalid = _mm_getcsr() & 1;
+  _mm_setcsr(saved);
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(pc, end);
+  EXPECT_EQ(VLo64(&state_, 0), 0x3f8000003f800000ULL);
+  EXPECT_EQ(VUpperHi64(&state_, 0), 0u);
+  EXPECT_EQ(invalid, 0u);
+}
+
 TEST_F(Arm64HeavyOptimizerFrontendTest, FdivVec2D) {
   static const uint32_t code[] = {FdivVec(/*dbl=*/true, /*q=*/true, 0, 1, 2)};
   // v1 = 6.0, -8.0 ; v2 = 2.0, 4.0.
@@ -7341,6 +7859,22 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FdivVec2D) {
   // FDIV -> 3.0, -2.0.
   EXPECT_EQ(VLo64(&state_, 0), 0x4008000000000000ULL);
   EXPECT_EQ(VUpperHi64(&state_, 0), 0xC000000000000000ULL);
+}
+
+// Only the top lane is 0/0. Its x86 default NaN needs Arm's positive sign.
+TEST_F(Arm64HeavyOptimizerFrontendTest, FdivDefaultNaNInTopLane) {
+  for (bool dbl : {false, true}) {
+    const uint32_t code[] = {FdivVec(dbl, /*q=*/true, 0, 1, 2)};
+    const uint64_t lo = dbl ? 0x3ff0000000000000ULL : 0x3f8000003f800000ULL;
+    const uint64_t hi = dbl ? 0 : 0x3f800000ULL;
+    SetV128(&state_, 1, lo, hi);
+    SetV128(&state_, 2, lo, hi);
+    bool ok = false;
+    RunRegion(&state_, code, ToGuestAddr(code) + sizeof(code), &ok);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(VLo64(&state_, 0), lo);
+    EXPECT_EQ(VUpperHi64(&state_, 0), dbl ? 0x7ff8000000000000ULL : 0x7fc000003f800000ULL);
+  }
 }
 
 // FADD v0.2s, v1.2s, v2.2s (Q=0): two FP32 lanes, Vd[127:64] zeroed.
@@ -7720,60 +8254,6 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, Fcvtxn2Vec4S) {
   ASSERT_TRUE(ok);
   EXPECT_EQ(VLo64(&state_, 0), 0x1111111122222222ULL);          // preserved
   EXPECT_EQ(VUpperHi64(&state_, 0), 0x3F8000013FC00000ULL);     // {0x3FC00000, 0x3F800001}
-}
-
-// FRECPE v0.4s: 1.0/x per lane (full precision, matches interpreter).
-TEST_F(Arm64HeavyOptimizerFrontendTest, FrecpeVec4S) {
-  static const uint32_t code[] = {FrecpeVec(/*dbl=*/false, /*q=*/true, 0, 1)};
-  SetV128(&state_, 1, 0x4080000040000000ULL, 0x3F000000C1000000ULL);
-  SetV128(&state_, 0, 0xAAAAAAAAAAAAAAAAULL, 0xCCCCCCCCCCCCCCCCULL);
-  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
-  bool ok = false;
-  RunRegion(&state_, code, end_pc, &ok);
-  ASSERT_TRUE(ok);
-  // {0.5, 0.25, -0.125, 2.0} = {0x3F000000,0x3E800000,0xBE000000,0x40000000}.
-  EXPECT_EQ(VLo64(&state_, 0), 0x3E8000003F000000ULL);
-  EXPECT_EQ(VUpperHi64(&state_, 0), 0x40000000BE000000ULL);
-}
-
-// FRSQRTE v0.4s: 1/sqrt(x), with (x<=0 || NaN) -> default qNaN (0x7FC00000).
-TEST_F(Arm64HeavyOptimizerFrontendTest, FrsqrteVec4S) {
-  static const uint32_t code[] = {FrsqrteVec(/*dbl=*/false, /*q=*/true, 0, 1)};
-  SetV128(&state_, 1, 0x4180000040800000ULL, 0x3E800000BF800000ULL);
-  SetV128(&state_, 0, 0xAAAAAAAAAAAAAAAAULL, 0xCCCCCCCCCCCCCCCCULL);
-  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
-  bool ok = false;
-  RunRegion(&state_, code, end_pc, &ok);
-  ASSERT_TRUE(ok);
-  // {0.5, 0.25, qNaN, 2.0} = {0x3F000000,0x3E800000,0x7FC00000,0x40000000}.
-  EXPECT_EQ(VLo64(&state_, 0), 0x3E8000003F000000ULL);
-  EXPECT_EQ(VUpperHi64(&state_, 0), 0x400000007FC00000ULL);
-}
-
-// FRECPE v0.2d (incl. a negative lane: 1/-4 = -0.25).
-TEST_F(Arm64HeavyOptimizerFrontendTest, FrecpeVec2D) {
-  static const uint32_t code[] = {FrecpeVec(/*dbl=*/true, /*q=*/true, 0, 1)};
-  SetV128(&state_, 1, 0x4000000000000000ULL, 0xC010000000000000ULL);
-  SetV128(&state_, 0, 0xAAAAAAAAAAAAAAAAULL, 0xCCCCCCCCCCCCCCCCULL);
-  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
-  bool ok = false;
-  RunRegion(&state_, code, end_pc, &ok);
-  ASSERT_TRUE(ok);
-  EXPECT_EQ(VLo64(&state_, 0), 0x3FE0000000000000ULL);   // 0.5
-  EXPECT_EQ(VUpperHi64(&state_, 0), 0xBFD0000000000000ULL);  // -0.25
-}
-
-// FRSQRTE v0.2d: negative lane -> default qNaN (0x7FF8000000000000).
-TEST_F(Arm64HeavyOptimizerFrontendTest, FrsqrteVec2DNaN) {
-  static const uint32_t code[] = {FrsqrteVec(/*dbl=*/true, /*q=*/true, 0, 1)};
-  SetV128(&state_, 1, 0xC000000000000000ULL, 0x4010000000000000ULL);
-  SetV128(&state_, 0, 0xAAAAAAAAAAAAAAAAULL, 0xCCCCCCCCCCCCCCCCULL);
-  GuestAddr end_pc = ToGuestAddr(code) + sizeof(code);
-  bool ok = false;
-  RunRegion(&state_, code, end_pc, &ok);
-  ASSERT_TRUE(ok);
-  EXPECT_EQ(VLo64(&state_, 0), 0x7FF8000000000000ULL);   // qNaN
-  EXPECT_EQ(VUpperHi64(&state_, 0), 0x3FE0000000000000ULL);  // 0.5
 }
 
 // SQABS v0.4s: per-lane saturating signed abs; INT_MIN -> INT_MAX.
@@ -15687,6 +16167,30 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, XtnVec4H) {
   EXPECT_EQ(VUpperHi64(&state_, 0), 0x0000000000000000ULL);
 }
 
+// The source and destination may alias. Truncation keeps the low bits
+// even across signed boundaries and leaves the cumulative saturation flag alone.
+TEST_F(Arm64HeavyOptimizerFrontendTest, XtnInPlacePreservesQc) {
+  static const uint32_t code[] = {XtnVec(0b01, /*q=*/false, 5, 5),
+                                  XtnVec(0b01, /*q=*/true, 6, 6),
+                                  XtnVec(0b00, /*q=*/true, 7, 7)};
+  for (uint32_t qc : {0u, 1u << 27}) {
+    state_.cpu.emulated_fpsr = qc;
+    SetV128(&state_, 5, 0xaaaa800055557fffULL, 0x80000000deadffffULL);
+    SetV128(&state_, 6, 0xaaaa800055557fffULL, 0x80000000deadffffULL);
+    SetV128(&state_, 7, 0x12ff3480567f7800ULL, 0x9a11bc22de33f044ULL);
+    bool ok = false;
+    RunRegion(&state_, code, ToGuestAddr(code) + sizeof(code), &ok);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(VLo64(&state_, 5), 0x0000ffff80007fffULL);
+    EXPECT_EQ(VUpperHi64(&state_, 5), 0u);
+    EXPECT_EQ(VLo64(&state_, 6), 0xaaaa800055557fffULL);
+    EXPECT_EQ(VUpperHi64(&state_, 6), 0x0000ffff80007fffULL);
+    EXPECT_EQ(VLo64(&state_, 7), 0x12ff3480567f7800ULL);
+    EXPECT_EQ(VUpperHi64(&state_, 7), 0x11223344ff807f00ULL);
+    EXPECT_EQ(state_.cpu.emulated_fpsr, qc);
+  }
+}
+
 // XTN v0.2s, v1.2d (size=10, Q=0): PSHUFD gathers the low dword of each qword.
 TEST_F(Arm64HeavyOptimizerFrontendTest, XtnVec2S) {
   static const uint32_t code[] = {XtnVec(0b10, /*q=*/false, 0, 1)};
@@ -18252,6 +18756,55 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, SqdmulhIdx4SLane3) {
   EXPECT_EQ(VUpperHi64(&state_, 0), 0x80000001FFFFFFFFULL);
 }
 
+// Check every signed low-byte count with garbage above it. Aliasing the
+// destination with the count vector also exercises read-before-write.
+TEST_F(Arm64HeavyOptimizerFrontendTest, VariableShiftAllCounts) {
+  if (!host_platform::kHasAVX2) GTEST_SKIP();
+  for (unsigned bits : {16u, 32u, 64u}) {
+    const unsigned size = bits == 16 ? 1 : bits == 32 ? 2 : 3;
+    const uint64_t mask = ~uint64_t{0} >> (64 - bits);
+    for (bool arithmetic : {false, true}) {
+      // {U,S}SHL V2,V1,V2 (Q=1).
+      const uint32_t code = (arithmetic ? 0x4e224422u : 0x6e224422u) | (size << 22);
+      const GuestAddr pc = ToGuestAddr(&code);
+      MachineCode mc;
+      auto [stop, ok, n] =
+          HeavyOptimizeRegion(pc, &mc, HeavyOptimizeParams{.max_number_of_instructions = 1});
+      ASSERT_TRUE(ok);
+      ASSERT_EQ(n, 1u);
+      ASSERT_EQ(stop, pc + 4);
+      TranslationCache::GetInstance()->InvalidateGuestRange(pc, pc + 8);
+      ScopedExecRegion exec(&mc);
+      for (unsigned count = 0; count < 256; ++count) {
+        __uint128_t data = 0, shifts = 0, expected = 0;
+        for (unsigned lane = 0; lane < 128 / bits; ++lane) {
+          const unsigned byte = (count + lane * 73) & 255;
+          const int shift = byte < 128 ? int(byte) : int(byte) - 256;
+          const uint64_t sign = uint64_t{1} << (bits - 1);
+          const uint64_t value = (0x17a480006203a5f1ULL & (sign - 1)) | ((lane & 1) ? sign : 0);
+          uint64_t result;
+          if (shift >= 0) {
+            result = unsigned(shift) >= bits ? 0 : (value << shift) & mask;
+          } else {
+            const uint64_t fill = arithmetic && (value & sign) ? mask : 0;
+            result = unsigned(-shift) >= bits ? fill : (((value ^ fill) >> -shift) ^ fill);
+          }
+          data |= __uint128_t{value} << (bits * lane);
+          shifts |= __uint128_t{(mask & ~uint64_t{255}) | byte} << (bits * lane);
+          expected |= __uint128_t{result} << (bits * lane);
+        }
+        SetV128(&state_, 1, uint64_t(data), uint64_t(data >> 64));
+        SetV128(&state_, 2, uint64_t(shifts), uint64_t(shifts >> 64));
+        state_.cpu.insn_addr = pc;
+        TestingRunGeneratedCode(&state_, exec.get(), stop);
+        ASSERT_EQ(VLo64(&state_, 2), uint64_t(expected)) << bits << " bits, count " << count;
+        ASSERT_EQ(VUpperHi64(&state_, 2), uint64_t(expected >> 64))
+            << bits << " bits, count " << count;
+      }
+    }
+  }
+}
+
 // ushl/sshl .8h: per-halfword counts 1, -1, 16, -16, 127, 4 (high byte
 // garbage), -15, -128.
 constexpr uint64_t kShl16VnLo = 0x8001800180018001ULL;
@@ -18295,6 +18848,24 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, UshlVec16BBails) {
   static const uint32_t code[] = {0x6e224420u};  // ushl v0.16b, v1.16b, v2.16b
   state_.cpu.insn_addr = ToGuestAddr(code);
   EXPECT_FALSE(RunOneInstruction(&state_, ToGuestAddr(code) + sizeof(code)));
+}
+
+// FRECPE / FRSQRTE must bail: Arm defines their results as 8-bit table estimates
+// (FPRecipEstimate, FPRSqrtEstimate), which x86 cannot produce; the interpreter computes them.
+TEST_F(Arm64HeavyOptimizerFrontendTest, FrecpeFrsqrteVecBail) {
+  static const uint32_t kInsns[] = {
+      0x4EA1D820,  // frecpe v0.4s, v1.4s
+      0x6EA1D820,  // frsqrte v0.4s, v1.4s
+      0x4EE1D820,  // frecpe v0.2d, v1.2d
+      0x6EE1D820,  // frsqrte v0.2d, v1.2d
+  };
+  for (const uint32_t& insn : kInsns) {
+    state_.cpu.insn_addr = ToGuestAddr(&insn);
+    MachineCode mc;
+    auto [stop, ok, n] = HeavyOptimizeRegion(
+        ToGuestAddr(&insn), &mc, HeavyOptimizeParams{.end_pc = ToGuestAddr(&insn) + sizeof(insn)});
+    EXPECT_EQ(n, 0u) << std::hex << insn;
+  }
 }
 
 }  // namespace berberis
