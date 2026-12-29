@@ -25,7 +25,7 @@
 //   FpDataProc1, EmitArmFpMinMax, FpDataProc2, FpCompare, FpConditionalCompare,
 //   BuildUnsignedEstimateTable, UnsignedEstimateTable
 
-  void FpDataProc1(const Decoder::FpDataProc1Args& args) {
+  void FpDataProc1Lowering(const Decoder::FpDataProc1Args& args) {
     // JIT path for FP one-source ops across FP16/FP32/FP64.
     //
     //   FMOV          : direct copy (no F16C).
@@ -137,11 +137,11 @@
         Register tmp = AllocTempReg();
         // bits-of-copysign(0.5_fp32, src_fp16): sign of FP16 src shifted to
         // FP32 sign-bit position, OR'd with the FP32 mantissa/exponent bits
-        // of +0.5 (0x3F000000).
+        // of pred(0.5) (0x3EFFFFFF).
         as_.Movzxwl(tmp, {.base = Assembler::rbp, .disp = src_offset});
         as_.Andl(tmp, int32_t{0x00008000});
         as_.Shll(tmp, int8_t{16});
-        as_.Orl(tmp, int32_t{0x3F000000});
+        as_.Orl(tmp, int32_t{0x3EFFFFFF});  // the float below 0.5 (see FRINTA FP32 below)
         as_.Movd(xmm_half, tmp);
         as_.Pxor(xmm_val, xmm_val);
         as_.Pinsrw(xmm_val, {.base = Assembler::rbp, .disp = src_offset},
@@ -322,16 +322,17 @@
         // FP64: high 32 bits hold sign+exp; low 32 of 0.5_fp64 are zero.
         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_offset + 4});
         as_.Andl(tmp, static_cast<int32_t>(0x80000000));  // sign bit only
-        as_.Orl(tmp, int32_t{0x3FE00000});                 // |= high32(0.5d)
-        as_.Pxor(xmm_half, xmm_half);
-        as_.Pinsrd(xmm_half, tmp, int8_t{1});              // copysign(0.5d, src)
+        as_.Orl(tmp, int32_t{0x3FDFFFFF});                 // |= high32(pred(0.5d))
+        as_.Pcmpeqd(xmm_half, xmm_half);                   // low32(pred(0.5d)) = ~0
+        as_.Pinsrd(xmm_half, tmp, int8_t{1});              // copysign(pred(0.5d), src)
         as_.Addsd(xmm_val, xmm_half);
       } else {
         // FP32: one word holds sign+exp+mantissa.
         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_offset});
         as_.Andl(tmp, static_cast<int32_t>(0x80000000));  // sign bit only
-        as_.Orl(tmp, int32_t{0x3F000000});                 // |= bits of +0.5
-        as_.Movd(xmm_half, tmp);                           // copysign(0.5, src)
+        // Adding the float just below 0.5 (adding 0.5 itself would round 0.49999997 up to 1).
+        as_.Orl(tmp, int32_t{0x3EFFFFFF});                 // |= bits of pred(0.5)
+        as_.Movd(xmm_half, tmp);                           // copysign(pred(0.5), src)
         as_.Addss(xmm_val, xmm_half);
       }
       as_.Bind(skip_add);
@@ -439,36 +440,30 @@
 
     SimdRegister xmm_val = AllocTempSimdReg();
     if (!success()) { return; }
-    SimdRegister xmm_zero = AllocTempSimdReg();
-    if (!success()) { return; }
-
-    // Load src first (in case dst == src).
-    if (is_double) {
+    const unsigned bytes = is_double ? 8 : 4;
+    if (CanForwardFp(args.rn, bytes)) {
+      xmm_val = ForwardedFp();
+    } else if (is_double) {
       as_.Movsd(xmm_val, {.base = Assembler::rbp, .disp = src_offset});
     } else {
       as_.Movss(xmm_val, {.base = Assembler::rbp, .disp = src_offset});
     }
-    // Zero the full 128-bit dst register.
-    as_.Pxor(xmm_zero, xmm_zero);
-    as_.Movdqu({.base = Assembler::rbp, .disp = dst_offset}, xmm_zero);
-    // Operate in place on lane 0 of xmm_val (upper lanes were zeroed by
-    // MOVSS/MOVSD from memory; SQRTSS/SQRTSD and ROUNDSS/ROUNDSD preserve
-    // the upper lanes of the dest).
+    // A forwarded scalar and a memory MOVSS/MOVSD both clear the upper
+    // bytes. SQRT and ROUND preserve them; commit once after the operation.
     if (is_double) {
       if (is_sqrt) {
         as_.Sqrtsd(xmm_val, xmm_val);
       } else {
         as_.Roundsd(xmm_val, xmm_val, round_imm);
       }
-      as_.Movsd({.base = Assembler::rbp, .disp = dst_offset}, xmm_val);
     } else {
       if (is_sqrt) {
         as_.Sqrtss(xmm_val, xmm_val);
       } else {
         as_.Roundss(xmm_val, xmm_val, round_imm);
       }
-      as_.Movss({.base = Assembler::rbp, .disp = dst_offset}, xmm_val);
     }
+    StoreFpResult(args.rd, xmm_val, bytes);
   }
 
   // ARM FMAX/FMIN/FMAXNM/FMINNM on every FP32 (or FP64) lane of `xn` and `xm`,
@@ -560,7 +555,7 @@
   // mantissa fully covers a single-rounding narrowing from any FP16 op result.
   // Both the arithmetic and narrowing follow the guest FPCR rounding mode.
   // F16C is part of the IvyBridge+ baseline; bail to interpreter if absent.
-  void FpDataProc2(const Decoder::FpDataProc2Args& args) {
+  void FpDataProc2Lowering(const Decoder::FpDataProc2Args& args) {
     // Only handle single (ftype=00), double (ftype=01), and half (ftype=11).
     if (args.ftype == 0b10) { Undefined(); return; }
     if (args.ftype == 0b11 && !host_platform::kHasF16C) { success_ = false; return; }
@@ -577,10 +572,7 @@
     if (!success()) { return; }
 
     // Load operands.
-    if (is_double) {
-      as_.Movsd(xmm_n, {.base = Assembler::rbp, .disp = src_n_off});
-      as_.Movsd(xmm_m, {.base = Assembler::rbp, .disp = src_m_off});
-    } else if (is_half) {
+    if (is_half) {
       as_.Pxor(xmm_n, xmm_n);
       as_.Pinsrw(xmm_n, {.base = Assembler::rbp, .disp = src_n_off}, int8_t{0});
       as_.Vcvtph2ps(xmm_n, xmm_n);
@@ -588,8 +580,7 @@
       as_.Pinsrw(xmm_m, {.base = Assembler::rbp, .disp = src_m_off}, int8_t{0});
       as_.Vcvtph2ps(xmm_m, xmm_m);
     } else {
-      as_.Movss(xmm_n, {.base = Assembler::rbp, .disp = src_n_off});
-      as_.Movss(xmm_m, {.base = Assembler::rbp, .disp = src_m_off});
+      LoadFpBinary(xmm_n, xmm_m, args.rn, args.rm, is_double ? 8 : 4);
     }
 
     // Perform operation: result in xmm_n. FP16 reuses the SS form because the
@@ -613,10 +604,8 @@
         break;
       // scalar FMAX / FMIN / FMAXNM / FMINNM run the packed sequence of
       // EmitArmFpMinMax (the SS/SD scalar MAX/MIN mnemonics are not exposed
-      // in the Berberis x86 assembler). For S/D only lane 0 matters
-      // (Movss/Movsd writes lane 0 only); for H the upper lanes are
-      // pre-zeroed by Pxor+Pinsrw, so lanes 1..3 stay +0 and the F16C narrow
-      // produces zero in FP16 lanes 1..3, matching the AArch64 Hd zero-extend.
+      // in the Berberis x86 assembler). Both inputs have +0 in every
+      // unused lane, so min/max preserves +0 there, including for H.
       case 0b0100:  // FMAX
       case 0b0101:  // FMIN
       case 0b0110:  // FMAXNM
@@ -663,21 +652,9 @@
       return;
     }
 
-    // Zero dest register, then store result.
-    SimdRegister zero = AllocTempSimdReg();
-    if (zero == no_simd_register) {
-      // Can reuse xmm_m since we're done with it.
-      as_.Pxor(xmm_m, xmm_m);
-      as_.Movdqu({.base = Assembler::rbp, .disp = dst_off}, xmm_m);
-    } else {
-      as_.Pxor(zero, zero);
-      as_.Movdqu({.base = Assembler::rbp, .disp = dst_off}, zero);
-    }
-    if (is_double) {
-      as_.Movsd({.base = Assembler::rbp, .disp = dst_off}, xmm_n);
-    } else {
-      as_.Movss({.base = Assembler::rbp, .disp = dst_off}, xmm_n);
-    }
+    // Memory MOVSS/MOVSD clear unused bytes. The scalar operations
+    // preserve them, and FNMUL flips only the low lane's sign.
+    StoreFpResult(args.rd, xmm_n, is_double ? 8 : 4);
   }
 
   void FpCompare(const Decoder::FpCompareArgs& args) {

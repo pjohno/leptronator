@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 
 #include "berberis/assembler/x86_64.h"
 #include "berberis/backend/common/machine_ir.h"
@@ -34,6 +35,7 @@
 #include "berberis/base/config.h"
 #include "berberis/base/config_globals.h"
 #include "berberis/base/tracing.h"
+#include "berberis/guest_state/fp_estimate_arm64.h"  // Leptronator
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 
@@ -374,83 +376,82 @@ Register HeavyOptimizerFrontend::EmitArmCondPredicate(Decoder::Condition cond) {
   return flags;
 }
 
-// Branch to then_bb when `cond` is met, else_bb otherwise. Rather than building
-// the 0/1 predicate EmitArmCondPredicate returns, test the NZCV word directly:
-// one TEST for a single-flag condition, AND+CMP for HI/LS, and for the
-// signed conditions fold N^V into bit 15 with (flags << 15) ^ flags, which
-// leaves Z at bit 14 untouched (the shifted-in bits are zero). The flags are
-// loaded with MovwRegOp for the same loop-optimizer reason as in
-// EmitArmCondPredicate; its upper bits are stale, but no mask used here reaches
-// above bit 15, so they need no clearing.
-void HeavyOptimizerFrontend::EmitCondBranch(Decoder::Condition cond,
-                                            MachineBasicBlock* then_bb,
-                                            MachineBasicBlock* else_bb) {
+// Set host FLAGS for either a branch or a conditional move. As in
+// EmitArmCondPredicate the loop optimizer needs a 16-bit load of cpu.flags.
+// Every mask below ignores the stale upper bits of the host register.
+static x86_64::Assembler::Condition EmitHostCondition(
+    x86_64::MachineIRBuilder& builder,
+    HeavyOptimizerFrontend::Decoder::Condition cond,
+    Register host_flags) {
+  using Cond = HeavyOptimizerFrontend::Decoder::Condition;
   using HostCond = x86_64::Assembler::Condition;
-  const int32_t flags_disp = static_cast<int32_t>(offsetof(ThreadState, cpu.flags));
-  Register flags =
-      std::get<0>(Gen<x86_64::MovwRegOp>({.base = x86_64::kMachineRegRBP, .disp = flags_disp}));
+  Register flags = builder.ir()->AllocVReg();
+  builder.Gen<x86_64::MovwRegOp>(flags,
+                                 {.base = x86_64::kMachineRegRBP,
+                                  .disp = static_cast<int32_t>(offsetof(ThreadState, cpu.flags))});
 
-  auto test = [&](Register r, int32_t mask) -> Register {
-    return std::get<0>(Gen<x86_64::TestlRegImm>(r, mask));
+  auto test = [&](Register r, int32_t mask) {
+    // cpu.flags is stored as a word. A TESTL here can fold into a
+    // 32-bit memory read following that 16-bit store, blocking store
+    // forwarding. These predicates use ZF only, and all masks fit in 16 bits.
+    builder.Gen<x86_64::TestwRegImm>(r, static_cast<int16_t>(mask), host_flags);
   };
-  // Bit 15 = N^V, bit 14 = Z.
+  // Fold N^V into bit 15 without disturbing Z at bit 14.
   auto fold_n_xor_v = [&]() -> Register {
-    Register r = std::get<0>(Gen<x86_64::MovlRegReg>(flags));
-    r = std::get<0>(Gen<x86_64::ShllRegImm, kNoSSA>(r, int8_t{kFlagNegativeBit - kFlagOverflowBit}));
-    return std::get<0>(Gen<x86_64::XorlRegReg, kNoSSA>(r, flags));
+    Register r = builder.ir()->AllocVReg();
+    builder.Gen<x86_64::MovlRegReg>(r, flags);
+    builder.Gen<x86_64::ShllRegImm>(
+        r, int8_t{kFlagNegativeBit - kFlagOverflowBit}, host_flags);
+    builder.Gen<x86_64::XorlRegReg>(r, flags, host_flags);
+    return r;
   };
   constexpr int32_t kN = int32_t{1} << kFlagNegativeBit;
   constexpr int32_t kZ = int32_t{1} << kFlagZeroBit;
   constexpr int32_t kC = int32_t{1} << kFlagCarryBit;
   constexpr int32_t kV = int32_t{1} << kFlagOverflowBit;
-
-  Register host_flags;
-  HostCond taken;
   switch (cond) {
-    case Decoder::Condition::kEq:  // Z==1
-    case Decoder::Condition::kNe:  // Z==0
-      host_flags = test(flags, kZ);
-      taken = cond == Decoder::Condition::kEq ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kCs:  // C==1
-    case Decoder::Condition::kCc:  // C==0
-      host_flags = test(flags, kC);
-      taken = cond == Decoder::Condition::kCs ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kMi:  // N==1
-    case Decoder::Condition::kPl:  // N==0
-      host_flags = test(flags, kN);
-      taken = cond == Decoder::Condition::kMi ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kVs:  // V==1
-    case Decoder::Condition::kVc:  // V==0
-      host_flags = test(flags, kV);
-      taken = cond == Decoder::Condition::kVs ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kHi:    // C==1 && Z==0
-    case Decoder::Condition::kLs: {  // C==0 || Z==1
-      Register cz = std::get<0>(Gen<x86_64::AndlRegImm, kNoSSA>(flags, kC | kZ));
-      host_flags = std::get<0>(Gen<x86_64::CmplRegImm>(cz, kC));
-      taken = cond == Decoder::Condition::kHi ? HostCond::kEqual : HostCond::kNotEqual;
-      break;
-    }
-    case Decoder::Condition::kGe:  // N==V
-    case Decoder::Condition::kLt:  // N!=V
-      host_flags = test(fold_n_xor_v(), kN);
-      taken = cond == Decoder::Condition::kLt ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kGt:  // Z==0 && N==V
-    case Decoder::Condition::kLe:  // Z==1 || N!=V
-      host_flags = test(fold_n_xor_v(), kN | kZ);
-      taken = cond == Decoder::Condition::kLe ? HostCond::kNotZero : HostCond::kZero;
-      break;
-    case Decoder::Condition::kAl:
-    case Decoder::Condition::kNv:
-      // Unconditional: handled by the caller; never reached.
-      CHECK(false);
-      return;
+    case Cond::kEq:
+    case Cond::kNe:
+      test(flags, kZ);
+      return cond == Cond::kEq ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kCs:
+    case Cond::kCc:
+      test(flags, kC);
+      return cond == Cond::kCs ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kMi:
+    case Cond::kPl:
+      test(flags, kN);
+      return cond == Cond::kMi ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kVs:
+    case Cond::kVc:
+      test(flags, kV);
+      return cond == Cond::kVs ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kHi:
+    case Cond::kLs:
+      builder.Gen<x86_64::AndlRegImm>(flags, kC | kZ, host_flags);
+      builder.Gen<x86_64::CmplRegImm>(flags, kC, host_flags);
+      return cond == Cond::kHi ? HostCond::kEqual : HostCond::kNotEqual;
+    case Cond::kGe:
+    case Cond::kLt:
+      test(fold_n_xor_v(), kN);
+      return cond == Cond::kLt ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kGt:
+    case Cond::kLe:
+      test(fold_n_xor_v(), kN | kZ);
+      return cond == Cond::kLe ? HostCond::kNotZero : HostCond::kZero;
+    case Cond::kAl:
+    case Cond::kNv:
+      break;  // Unconditional: handled by the caller.
   }
-  builder_.Gen<PseudoCondBranch>(taken, then_bb, else_bb, host_flags);
+  CHECK(false);
+  return HostCond::kZero;
+}
+
+void HeavyOptimizerFrontend::EmitCondBranch(Decoder::Condition cond,
+                                            MachineBasicBlock* then_bb,
+                                            MachineBasicBlock* else_bb) {
+  auto taken = EmitHostCondition(builder_, cond, GetFlagsRegister());
+  builder_.Gen<PseudoCondBranch>(taken, then_bb, else_bb, GetFlagsRegister());
 }
 
 // B.cond (conditional). AL/NV are unconditional. Otherwise split into a taken
@@ -521,7 +522,6 @@ void HeavyOptimizerFrontend::BranchCond(Decoder::Condition cond, int32_t offset)
 // region to the B.cond itself (AddFusedCondBranchEntries).
 std::optional<HeavyOptimizerFrontend::NZCVStoreTail> HeavyOptimizerFrontend::TakeNZCVStoreTail(
     Decoder::Condition cond) {
-  using HostCond = x86_64::Assembler::Condition;
   auto& insns = builder_.bb()->insn_list();
   auto it = insns.end();
   auto previous = [&]() -> const MachineInsn* {
@@ -548,7 +548,48 @@ std::optional<HeavyOptimizerFrontend::NZCVStoreTail> HeavyOptimizerFrontend::Tak
   }
   tail_insns[num_tail_insns++] = store;
   auto store_it = it;
-  Register raw = store->RegAt(1);
+  auto tail = MatchNZCVStoreTail(cond, insns.begin(), it);
+  if (!tail) {
+    return std::nullopt;
+  }
+  auto read_it = it;
+  // The guest instructions of the gap start right after the store or a gap
+  // instruction. Point the ones at the store (to be erased) at the
+  // ReadFlags, and find where the gap starts: a jump into it cannot
+  // reach the B.cond's host flags (AddFusedCondBranchEntries).
+  GuestAddr gap_begin = GetInsnAddr();
+  auto in_tail = [&](const MachineInsnPosition& pos) {
+    if (pos.first != builder_.bb() || !pos.second.has_value()) {
+      return false;
+    }
+    const MachineInsn* insn = *pos.second.value();
+    return std::find(tail_insns.begin(), tail_insns.begin() + num_tail_insns, insn) !=
+           tail_insns.begin() + num_tail_insns;
+  };
+  for (auto target_it = branch_targets_.lower_bound(GetInsnAddr());
+       target_it != branch_targets_.begin();) {
+    --target_it;
+    if (!in_tail(target_it->second)) {
+      break;
+    }
+    if (target_it->second.second.value() == store_it) {
+      target_it->second.second = read_it;
+    }
+    gap_begin = target_it->first;
+  }
+
+  insns.erase(std::next(read_it), std::next(store_it));
+  tail->gap_begin = gap_begin;
+  return tail;
+}
+
+std::optional<HeavyOptimizerFrontend::NZCVStoreTail> HeavyOptimizerFrontend::MatchNZCVStoreTail(
+    Decoder::Condition cond,
+    MachineInsnList::iterator begin,
+    MachineInsnList::iterator& it) {
+  using HostCond = x86_64::Assembler::Condition;
+  auto previous = [&]() -> const MachineInsn* { return it == begin ? nullptr : *--it; };
+  Register raw = (*it)->RegAt(1);
 
   const MachineInsn* insn = previous();
   bool is_sub = false;
@@ -563,8 +604,6 @@ std::optional<HeavyOptimizerFrontend::NZCVStoreTail> HeavyOptimizerFrontend::Tak
       x86_64::AsMachineInsnX86_64(insn)->imm() != kFlagsNZCVMask) {
     return std::nullopt;
   }
-  auto and_it = it;
-
   const MachineInsn* read = previous();
   if (read == nullptr || read->opcode() != kMachineOpPseudoReadFlags ||
       read->RegAt(0) != raw || !static_cast<const PseudoReadFlags*>(read)->with_overflow()) {
@@ -626,35 +665,7 @@ std::optional<HeavyOptimizerFrontend::NZCVStoreTail> HeavyOptimizerFrontend::Tak
       return std::nullopt;
   }
 
-  auto read_it = std::prev(and_it);
-  // The guest instructions of the gap start right after the store or a gap
-  // instruction. Point the ones at the store (to be erased) at the
-  // PseudoReadFlags, and find where the gap starts: a jump into it cannot
-  // reach the B.cond's host flags (AddFusedCondBranchEntries).
-  GuestAddr gap_begin = GetInsnAddr();
-  auto in_tail = [&](const MachineInsnPosition& pos) {
-    if (pos.first != builder_.bb() || !pos.second.has_value()) {
-      return false;
-    }
-    const MachineInsn* insn = *pos.second.value();
-    return std::find(tail_insns.begin(), tail_insns.begin() + num_tail_insns, insn) !=
-           tail_insns.begin() + num_tail_insns;
-  };
-  for (auto target_it = branch_targets_.lower_bound(GetInsnAddr());
-       target_it != branch_targets_.begin();) {
-    --target_it;
-    if (!in_tail(target_it->second)) {
-      break;
-    }
-    if (target_it->second.second.value() == store_it) {
-      target_it->second.second = read_it;
-    }
-    gap_begin = target_it->first;
-  }
-
-  Register host_flags = read->RegAt(1);
-  insns.erase(and_it, std::next(store_it));
-  return NZCVStoreTail{raw, host_flags, is_sub, host_cond, gap_begin};
+  return NZCVStoreTail{raw, read->RegAt(1), is_sub, host_cond, /*gap_begin=*/0};
 }
 
 bool HeavyOptimizerFrontend::IsNZCVStore(const MachineInsn* insn) {
@@ -686,14 +697,26 @@ bool HeavyOptimizerFrontend::IsNZCVGapInsn(const MachineInsn* insn) {
   if (!uses_thread_state) {
     return true;
   }
+  // Only accept a simple [RBP + disp] access. Unused displacement fields
+  // are uninitialized, and indexed or additional addresses need more analysis.
+  auto mem_base_index = [](MachineOpcode opcode, size_t mem_idx) -> std::pair<bool, bool> {
+    int info = opcode >> (kLowMachineOpcodeBits + mem_idx * 2);
+    return {info & 1, info & 2};
+  };
+  auto [base, index] = mem_base_index(insn->opcode(), 0);
+  if (!base || index) {
+    return false;
+  }
+  for (size_t operand = 1; operand < 3; ++operand) {
+    auto [extra_base, extra_index] = mem_base_index(insn->opcode(), operand);
+    if (extra_base || extra_index) {
+      return false;
+    }
+  }
   // Any access of up to 32 bytes that could overlap the 16-bit cpu.flags.
   const int64_t flags_disp = offsetof(ThreadState, cpu.flags);
-  auto overlaps = [&](uint32_t disp) {
-    int64_t offset = static_cast<int32_t>(disp);
-    return offset > flags_disp - 32 && offset < flags_disp + 2;
-  };
-  const auto* x86_insn = x86_64::AsMachineInsnX86_64(insn);
-  return !overlaps(x86_insn->disp()) && !overlaps(x86_insn->disp2());
+  const int64_t offset = static_cast<int32_t>(x86_64::AsMachineInsnX86_64(insn)->disp());
+  return offset <= flags_disp - 32 || offset >= flags_disp + 2;
 }
 
 void HeavyOptimizerFrontend::EmitNZCVStoreTail(const NZCVStoreTail& tail) {
@@ -731,7 +754,8 @@ void HeavyOptimizerFrontend::AddFusedCondBranchEntries() {
     }
     auto* jump = static_cast<const PseudoJump*>(last_insn);
     if (jump->kind() == PseudoJump::Kind::kSyscall ||
-        jump->kind() == PseudoJump::Kind::kExitGeneratedCode) {
+        jump->kind() == PseudoJump::Kind::kExitGeneratedCode ||
+        jump->kind() == PseudoJump::Kind::kInterpret) {
       continue;
     }
     jump_targets.insert(jump->target());
@@ -849,81 +873,84 @@ Register HeavyOptimizerFrontend::ConditionalSelect(Decoder::ConditionalSelectOpc
     return AllocTempReg();
   }
 
-  // The false case = transform(src2), and the true case = src1, each produced
-  // into a fresh 64-bit-wide value (a 32-bit op clears the upper half, matching
-  // ARM64 W-write semantics). They are funneled into a single `result` vreg via
-  // PseudoCopy so that, after the conditional overwrite, `result` holds the
-  // selected operand on every control-flow edge.
-  auto width_adjust = [&](Register r) -> Register {
-    if (is_64bit) {
-      return Copy(r);
-    }
-    return std::get<0>(Gen<x86_64::MovlRegReg>(r));
+  // All false-case transforms commute with truncation to 32 bits. Select
+  // at full width and zero-extend once, even if the CMOV was not taken.
+  auto finish = [&](Register value) -> Register {
+    return is_64bit ? value : std::get<0>(Gen<x86_64::MovlRegReg>(value));
   };
+  if (cond == Decoder::Condition::kAl || cond == Decoder::Condition::kNv) {
+    return finish(src1);
+  }
 
-  Register false_val;
+  Register result;
   switch (opcode) {
     case Decoder::ConditionalSelectOpcode::kCsel:
-      false_val = width_adjust(src2);
+      result = Copy(src2);
       break;
-    case Decoder::ConditionalSelectOpcode::kCsinc:
-      false_val = width_adjust(src2);
-      if (is_64bit) {
-        false_val = std::get<0>(Gen<x86_64::AddqRegImm, kNoSSA>(false_val, int32_t{1}));
+    case Decoder::ConditionalSelectOpcode::kCsinc: {
+      // ADD would destroy the preceding comparison's FLAGS before CMOV.
+      // LEA wraps identically and has no memory access. For CSET and other
+      // XZR/WZR forms the decoder just materialized zero for src2.
+      const auto& list = builder_.bb()->insn_list();
+      if (!list.empty() && list.back()->opcode() == kMachineOpMovqRegImm &&
+          list.back()->RegAt(0) == src2 && x86_64::AsMachineInsnX86_64(list.back())->imm() == 0) {
+        result = GetImm(1);
       } else {
-        false_val = std::get<0>(Gen<x86_64::AddlRegImm, kNoSSA>(false_val, int32_t{1}));
-      }
-      break;
-    case Decoder::ConditionalSelectOpcode::kCsinv:
-      // ~src2. The heavy IR has only a 64-bit NOT; the 32-bit case re-clears the
-      // upper half with a 32-bit mov afterwards.
-      false_val = Copy(src2);
-      false_val = std::get<0>(Gen<x86_64::NotqReg, kNoSSA>(false_val));
-      if (!is_64bit) {
-        false_val = std::get<0>(Gen<x86_64::MovlRegReg>(false_val));
-      }
-      break;
-    case Decoder::ConditionalSelectOpcode::kCsneg: {
-      // -src2 = 0 - src2 (the heavy IR has no Neg op). The l-suffix subtract
-      // zero-extends the 32-bit result.
-      Register zero = std::get<0>(Gen<x86_64::MovqRegImm>(int64_t{0}));
-      if (is_64bit) {
-        false_val = std::get<0>(Gen<x86_64::SubqRegReg, kNoSSA>(zero, src2));
-      } else {
-        false_val = std::get<0>(Gen<x86_64::SublRegReg, kNoSSA>(zero, src2));
+        result = std::get<0>(Gen<x86_64::LeaqRegOp>({.base = src2, .disp = 1}));
       }
       break;
     }
+    case Decoder::ConditionalSelectOpcode::kCsinv:
+      result = std::get<0>(Gen<x86_64::NotqReg, kNoSSA>(Copy(src2)));
+      break;
+    case Decoder::ConditionalSelectOpcode::kCsneg:
+      result = std::get<0>(Gen<x86_64::SubqRegReg, kNoSSA>(GetImm(0), src2));
+      break;
   }
 
-  Register result = AllocTempReg();
-  builder_.Gen<PseudoCopy>(result, false_val, 8);
+  // The transform may clobber host FLAGS, so test the guest NZCV last.
+  auto& insns = builder_.bb()->insn_list();
+  auto transform = std::prev(insns.end());
+  auto taken = EmitHostCondition(builder_, cond, GetFlagsRegister());
+  builder_.Gen<x86_64::CmovqRegReg>(taken, result, src1, GetFlagsRegister());
+  cond_selects_.push_back({GetInsnAddr(), cond, std::next(transform), std::prev(insns.end())});
+  return finish(result);
+}
 
-  // AL/NV: always select src1 (unconditional). No branch needed.
-  if (cond == Decoder::Condition::kAl || cond == Decoder::Condition::kNv) {
-    builder_.Gen<PseudoCopy>(result, width_adjust(src1), 8);
-    return result;
+void HeavyOptimizerFrontend::FuseCondSelects() {
+  for (const auto& select : cond_selects_) {
+    // ResolveJumps splits at direct entries. A select at the start of a
+    // block must use the saved NZCV, even when the previous guest op was CMP.
+    const auto& [bb, start] = branch_targets_.at(select.addr);
+    if (!bb || *start == bb->insn_list().begin()) {
+      continue;
+    }
+    auto& insns = bb->insn_list();
+    auto read = std::prev(*start);
+    // SUBS/ADDS/ANDS with a real destination commit their GPR after NZCV.
+    // Keep that write before the select's reads, even for aliased operands.
+    if (read != insns.begin() && (*read)->opcode() == kMachineOpMovqMemBaseDispReg &&
+        (*read)->RegAt(0) == x86_64::kMachineRegRBP && IsNZCVGapInsn(*read) &&
+        x86_64::AsMachineInsnX86_64(*read)->disp() - offsetof(ThreadState, cpu.x) <=
+            sizeof(CPUState::x) - sizeof(uint64_t)) {
+      --read;
+    }
+    if (!IsNZCVStore(*read) || !std::all_of(*start, select.predicate, IsNZCVGapInsn)) {
+      continue;
+    }
+    auto after_store = std::next(read);
+    auto tail = MatchNZCVStoreTail(select.cond, insns.begin(), read);
+    if (!tail) {
+      continue;
+    }
+    // CMOV leaves FLAGS intact. Move the complete NZCV write after it so
+    // subsequent readers and exits see the same flags as before.
+    auto* cmov = x86_64::AsMachineInsnX86_64(*select.cmov);
+    cmov->set_cond(tail->host_cond);
+    cmov->SetRegAt(2, tail->host_flags);
+    insns.erase(select.predicate, select.cmov);
+    insns.splice(std::next(select.cmov), insns, read, after_store);
   }
-
-  // Conditionally overwrite result with src1 when the condition holds. then_bb
-  // does the overwrite; both paths fall into merge_bb. result is the same vreg
-  // written on both edges, so its value after merge_bb is the selected operand.
-  auto* ir = builder_.ir();
-  auto* cur_bb = builder_.bb();
-  MachineBasicBlock* then_bb = ir->NewBasicBlock();
-  MachineBasicBlock* merge_bb = ir->NewBasicBlock();
-  ir->AddEdge(cur_bb, then_bb);
-  ir->AddEdge(cur_bb, merge_bb);
-
-  EmitCondBranch(cond, then_bb, merge_bb);
-
-  builder_.StartBasicBlock(then_bb);
-  builder_.Gen<PseudoCopy>(result, width_adjust(src1), 8);
-  ir->AddEdge(then_bb, merge_bb);
-  builder_.Gen<PseudoBranch>(merge_bb);
-
-  builder_.StartBasicBlock(merge_bb);
-  return result;
 }
 
 // UDIV Xd/Wd, Xn/Wn, Xm/Wm. ARM division never traps: if the divisor is 0 the
@@ -1496,6 +1523,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
   const bool is_unsigned = (args.op == 0b001 || args.op == 0b101);
   auto* ir = builder_.ir();
 
+  if (ties_away) FpRoundNearestGuard();
   FpRegister xmm = GetVRegScalar(args.rn, is_double);
 
   // Fixed-point FCVTZS/FCVTZU (fbits != 0): pre-multiply the FP source by
@@ -1542,7 +1570,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
       builder_.Gen<x86_64::PsllqXRegImm>(sign.machine_reg(), int8_t{63});  // 0x8000...0
       builder_.Gen<x86_64::PandXRegXReg>(sign.machine_reg(), xmm.machine_reg());
       builder_.Gen<x86_64::MovqXRegReg>(half.machine_reg(),
-                                        GetImm(uint64_t{0x3FE0000000000000}));  // 0.5d
+                                  GetImm(uint64_t{0x3FDFFFFFFFFFFFFF}));  // pred(0.5d): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
       // gate = (|x| < 2^52) ? all-ones : 0, via thresh > |x|.
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
@@ -1558,7 +1586,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
       builder_.Gen<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
       builder_.Gen<x86_64::PandXRegXReg>(sign.machine_reg(), xmm.machine_reg());
-      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
+      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
       // |x| = x & 0x7FFFFFFF; gate the addend to 0 where |x| >= 2^23.
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
@@ -2695,7 +2723,8 @@ void HeavyOptimizerFrontend::ResolveJumps() {
 
     auto* jump = static_cast<const PseudoJump*>(last_insn);
     if (jump->kind() == PseudoJump::Kind::kSyscall ||
-        jump->kind() == PseudoJump::Kind::kExitGeneratedCode) {
+        jump->kind() == PseudoJump::Kind::kExitGeneratedCode ||
+        jump->kind() == PseudoJump::Kind::kInterpret) {
       // Syscall or generated-code exit must always exit the region.
       continue;
     }
@@ -2788,6 +2817,17 @@ void HeavyOptimizerFrontend::UpdateBranchTargetsAfterSplit(GuestAddr addr,
                                                            MachineBasicBlock* new_bb) {
   auto map_it = branch_targets_.find(addr);
   CHECK(map_it != branch_targets_.end());
+  // Earlier guest instructions that emit nothing (e.g. NOP) can share the
+  // split point. Their iterators moved to new_bb too. Compare the instructions,
+  // since iterators on opposite sides of the split now belong to different lists.
+  while (map_it != branch_targets_.begin()) {
+    auto previous = std::prev(map_it);
+    const auto& [bb, position] = previous->second;
+    if (bb != old_bb || !position || **position != new_bb->insn_list().front()) {
+      break;
+    }
+    map_it = previous;
+  }
   while (map_it != branch_targets_.end() && map_it->second.first == old_bb) {
     map_it->second.first = new_bb;
     map_it++;
@@ -2813,6 +2853,312 @@ void HeavyOptimizerFrontend::StartInsn() {
   // value is returned. We will resolve it to the first insn of the basic block
   // in Finalize().
   branch_targets_[GetInsnAddr()] = builder_.GetMachineInsnPosition();
+}
+
+namespace {
+
+// An integer memory access ending a recovery split. Require the exact
+// ApplyTbi sequence so the saved address is a fresh, full-width vreg.
+struct MaskedAccess {
+  MachineInsnList::iterator limit;
+  MachineReg base;
+  MachineInsn* access;
+  int base_operand;
+};
+
+std::optional<MaskedAccess> MatchMaskedAccess(MachineBasicBlock* bb) {
+  auto& insns = bb->insn_list();
+  if (bb->is_recovery() || insns.size() < 4 || insns.back()->opcode() != kMachineOpPseudoBranch) {
+    return std::nullopt;
+  }
+  auto it = std::prev(insns.end(), 2);
+  auto* access = *it;
+  const auto* recovery = access->recovery_bb();
+  if (!recovery || !recovery->is_recovery() || bb->out_edges().size() != 2) return std::nullopt;
+  const auto* next = static_cast<const PseudoBranch*>(insns.back())->then_bb();
+  const auto* a = bb->out_edges()[0]->dst();
+  const auto* b = bb->out_edges()[1]->dst();
+  if (next == recovery || !((a == next && b == recovery) || (b == next && a == recovery))) {
+    return std::nullopt;
+  }
+  int operand;
+  switch (access->opcode()) {
+    case kMachineOpMovqRegMemBaseDisp:
+    case kMachineOpMovlRegMemBaseDisp:
+    case kMachineOpMovsxblRegMemBaseDisp:
+    case kMachineOpMovsxbqRegMemBaseDisp:
+    case kMachineOpMovsxlqRegMemBaseDisp:
+    case kMachineOpMovsxwlRegMemBaseDisp:
+    case kMachineOpMovsxwqRegMemBaseDisp:
+    case kMachineOpMovzxblRegMemBaseDisp:
+    case kMachineOpMovzxwlRegMemBaseDisp:
+      operand = 1;
+      break;
+    case kMachineOpMovqMemBaseDispReg:
+    case kMachineOpMovlMemBaseDispReg:
+    case kMachineOpMovwMemBaseDispReg:
+    case kMachineOpMovbMemBaseDispReg:
+      operand = 0;
+      break;
+    default:
+      return std::nullopt;
+  }
+  const auto* mask = *--it;
+  const auto* limit = *--it;
+  // ApplyTbi emits BZHI on BMI2 hosts and a 64-bit copy followed by a
+  // pair of destructive shifts on older hosts. Never share a guest vreg
+  // that the shifts themselves may have overwritten.
+  if (mask->opcode() == kMachineOpBzhiqRegRegReg) {
+    if (mask->RegAt(0) != access->RegAt(operand) || limit->opcode() != kMachineOpMovqRegImm ||
+        limit->RegAt(0) != mask->RegAt(2) || x86_64::AsMachineInsnX86_64(limit)->imm() != 56) {
+      return std::nullopt;
+    }
+    return MaskedAccess{it, mask->RegAt(1), access, operand};
+  }
+  if (mask->opcode() != kMachineOpShrqRegImm || limit->opcode() != kMachineOpShlqRegImm ||
+      it == insns.begin() || mask->RegAt(0) != access->RegAt(operand) ||
+      limit->RegAt(0) != mask->RegAt(0) || x86_64::AsMachineInsnX86_64(limit)->imm() != 8 ||
+      x86_64::AsMachineInsnX86_64(mask)->imm() != 8) {
+    return std::nullopt;
+  }
+  const auto* copy = *--it;
+  if (copy->opcode() != kMachineOpPseudoCopy || copy->RegAt(0) != mask->RegAt(0) ||
+      copy->RegAt(0) == copy->RegAt(1) || copy->RegKindAt(0).RegClass() != &x86_64::kGeneralReg64) {
+    return std::nullopt;
+  }
+  return MaskedAccess{it, copy->RegAt(1), access, operand};
+}
+
+// A pair uses the very same base vreg twice. For separate accesses,
+// recognize a load followed by another access via the same guest register
+// or a full-width copy made immediately before that load. Only the load's
+// result may be committed between them, and not to the second base.
+bool SamePointer(const MaskedAccess& first,
+                 MachineInsnList::iterator first_begin,
+                 const MaskedAccess& second,
+                 MachineInsnList::iterator second_begin) {
+  if (second_begin == second.limit) return first.base == second.base;
+  if (first.base_operand != 1 || first_begin == first.limit) return false;
+  auto get = [](const MachineInsn* insn) {
+    return insn->opcode() == kMachineOpMovqRegMemBaseDisp &&
+           insn->RegAt(1) == x86_64::kMachineRegRBP;
+  };
+  auto put = [](const MachineInsn* insn) {
+    return insn->opcode() == kMachineOpMovqMemBaseDispReg &&
+           insn->RegAt(0) == x86_64::kMachineRegRBP;
+  };
+  auto slot = [](const MachineInsn* insn) { return x86_64::AsMachineInsnX86_64(insn)->disp(); };
+  auto a = std::prev(first.limit);
+  if (!get(*a) || (*a)->RegAt(0) != first.base) return false;
+  auto b = second_begin;
+  if (put(*b)) {
+    if ((*b)->RegAt(1) != first.access->RegAt(0) || ++b == second.limit) return false;
+  }
+  if (!get(*b) || (*b)->RegAt(0) != second.base) return false;
+  if (b != second_begin && slot(*second_begin) == slot(*b)) return false;
+  // A store may read its data from a register or XZR after reading its base.
+  auto data = std::next(b);
+  if (data != second.limit && (second.base_operand != 0 || std::next(data) != second.limit ||
+                               (!get(*data) && (*data)->opcode() != kMachineOpMovqRegImm) ||
+                               (*data)->RegAt(0) != second.access->RegAt(1))) {
+    return false;
+  }
+  if (slot(*a) == slot(*b)) return true;
+  // MOV Xsaved, Xbase is GET + PUT. A W-register move also has MOVL
+  // between them and cannot establish that the full pointers are equal.
+  if (a == first_begin) return false;
+  auto save = std::prev(a);
+  if (!put(*save) || slot(*save) != slot(*b) || save == first_begin) return false;
+  auto src = std::prev(save);
+  return get(*src) && slot(*src) == slot(*a) && (*src)->RegAt(0) == (*save)->RegAt(1);
+}
+
+void ReuseMaskedAddresses(x86_64::MachineIR* ir) {
+  for (auto* bb : ir->bb_list()) {
+    if (bb == ir->bb_list().front() || bb->in_edges().size() != 1) continue;
+    auto second = MatchMaskedAccess(bb);
+    if (!second) continue;
+    auto* pred = bb->in_edges().front()->src();
+    if (pred == bb) continue;
+    auto first = MatchMaskedAccess(pred);
+    if (!first || static_cast<const PseudoBranch*>(pred->insn_list().back())->then_bb() != bb ||
+        !SamePointer(*first, pred->insn_list().begin(), *second, bb->insn_list().begin())) {
+      continue;
+    }
+    // Preserve both faulting instructions and their recovery edges. The
+    // backend removes the second mask and its inputs only if now unused.
+    second->access->SetRegAt(second->base_operand, first->access->RegAt(first->base_operand));
+  }
+}
+
+// Prove that the unsigned bound in CMP fits in the positive signed range.
+// The frontend reads the right operand just before CMP. For register bounds,
+// require the successful continuation of a zero-extending load whose result
+// was written to precisely that slot and hasn't since been overwritten.
+bool HasNonnegativeBound(x86_64::MachineIR* ir,
+                         MachineBasicBlock* bb,
+                         MachineInsnList::iterator cmp) {
+  const auto opcode = (*cmp)->opcode();
+  if (opcode == kMachineOpCmpqRegImm || opcode == kMachineOpCmplRegImm) {
+    // CMN #n is lowered to CMP #-n. Exclude sign-extended immediates.
+    const auto imm = x86_64::AsMachineInsnX86_64(*cmp)->imm();
+    return imm > 0 && imm <= 0x7fff'ffff;
+  }
+  if ((opcode != kMachineOpCmpqRegReg && opcode != kMachineOpCmplRegReg) ||
+      bb == ir->bb_list().front() || bb->in_edges().size() != 1 || bb->insn_list().size() < 5) {
+    return false;
+  }
+  auto* pred = bb->in_edges().front()->src();
+  auto load = MatchMaskedAccess(pred);
+  if (!load || static_cast<const PseudoBranch*>(pred->insn_list().back())->then_bb() != bb) return false;
+  const auto op = load->access->opcode();
+  if (op != kMachineOpMovzxblRegMemBaseDisp && op != kMachineOpMovzxwlRegMemBaseDisp &&
+      !(op == kMachineOpMovlRegMemBaseDisp && opcode == kMachineOpCmpqRegReg)) {
+    return false;
+  }
+  auto get = std::prev(cmp);
+  const auto* put = bb->insn_list().front();
+  if (put->opcode() != kMachineOpMovqMemBaseDispReg || put->RegAt(0) != x86_64::kMachineRegRBP ||
+      put->RegAt(1) != load->access->RegAt(0) || (*get)->opcode() != kMachineOpMovqRegMemBaseDisp ||
+      (*get)->RegAt(1) != x86_64::kMachineRegRBP || (*get)->RegAt(0) != (*cmp)->RegAt(1)) {
+    return false;
+  }
+  const int64_t slot = x86_64::AsMachineInsnX86_64(put)->disp();
+  if (slot != x86_64::AsMachineInsnX86_64(*get)->disp() ||
+      slot - offsetof(ThreadState, cpu.x) > sizeof(CPUState::x) - sizeof(uint64_t)) {
+    return false;
+  }
+  for (auto it = std::next(bb->insn_list().begin()); it != get; ++it) {
+    const auto* insn = *it;
+    if (!insn->has_side_effects()) continue;
+    if (insn->opcode() != kMachineOpMovqMemBaseDispReg ||
+        insn->RegAt(0) != x86_64::kMachineRegRBP || insn->recovery_bb() || insn->recovery_pc()) {
+      return false;
+    }
+    const int64_t disp = static_cast<int32_t>(x86_64::AsMachineInsnX86_64(insn)->disp());
+    if (disp < slot + 8 && disp + 8 > slot) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+// On the unsigned-below edge, 0 <= lhs < rhs <= INT_MAX. Subtraction
+// therefore sets N alone. Keep CMP adjacent to Jcc and only capture flags
+// on the other edge. Repeat the read-only CMP there so no host FLAGS lifetime
+// crosses a block boundary.
+void HeavyOptimizerFrontend::FoldUnsignedCompareNZCV() {
+  auto* ir = builder_.ir();
+  for (const auto& fused : fused_cond_branches_) {
+    if (!fused.tail.is_sub ||
+        (fused.cond != Decoder::Condition::kCc && fused.cond != Decoder::Condition::kCs)) {
+      continue;
+    }
+    auto* below = fused.then_bb;
+    auto* other = fused.else_bb;
+    if (fused.cond == Decoder::Condition::kCs) std::swap(below, other);
+    // A separate entry for a jump to B.cond uses the incoming guest flags.
+    if (below->in_edges().size() != 1 || other->in_edges().size() != 1) continue;
+    auto* bb = below->in_edges().front()->src();
+    if (bb != other->in_edges().front()->src()) continue;
+    auto& list = bb->insn_list();
+    if (list.size() < 3 || list.back()->opcode() != kMachineOpPseudoCondBranch) continue;
+    auto read = std::prev(list.end(), 2);
+    auto cmp = std::prev(read);
+    auto* branch = static_cast<const PseudoCondBranch*>(list.back());
+    if (branch->cond() != fused.tail.host_cond || branch->then_bb() != fused.then_bb ||
+        branch->else_bb() != fused.else_bb || branch->RegAt(0) != fused.tail.host_flags ||
+        (*read)->opcode() != kMachineOpPseudoReadFlags ||
+        (*read)->RegAt(0) != fused.tail.raw || (*read)->RegAt(1) != fused.tail.host_flags ||
+        !HasNonnegativeBound(ir, bb, cmp) || (*cmp)->has_side_effects() ||
+        (*cmp)->RegAt((*cmp)->NumRegOperands() - 1) != fused.tail.host_flags) {
+      continue;
+    }
+    // EmitNZCVStoreTail emitted AND, XOR, MOVW on both edges. Retain the
+    // ordinary MOVW so the context passes can still track the guest flags.
+    auto& save = below->insn_list();
+    if (save.size() < 3 || save.front()->opcode() != kMachineOpAndlRegImm ||
+        (*std::next(save.begin()))->opcode() != kMachineOpXorlRegImm ||
+        !IsNZCVStore(*std::next(save.begin(), 2)) ||
+        (*std::next(save.begin(), 2))->RegAt(1) != fused.tail.raw) {
+      continue;
+    }
+    save.pop_front();
+    save.front() = ir->NewInsn<x86_64::MovlRegImm>(fused.tail.raw, CPUState::kFlagNegative);
+    auto& rest = other->insn_list();
+    rest.splice(rest.begin(), list, read);
+    auto* repeat = ir->CloneInstruction(*cmp);
+    rest.push_front(repeat);
+    // Keeping CMP inputs live into the slow arm can force a separate GET
+    // even when the hot comparison uses a folded memory operand. Recreate
+    // adjacent guest-register reads locally. Only read the private GPR
+    // slots, never the guest load that supplied the bound. No instruction
+    // between the GETs and the branch can have changed these slots.
+    if (repeat->opcode() != kMachineOpCmplRegReg && repeat->opcode() != kMachineOpCmpqRegReg) {
+      continue;
+    }
+    auto it = cmp;
+    for (int i = 1; i >= 0 && it != list.begin(); --i) {
+      auto* get = *--it;
+      if (get->opcode() != kMachineOpMovqRegMemBaseDisp || get->has_side_effects() ||
+          get->RegAt(1) != x86_64::kMachineRegRBP || get->RegAt(0) != (*cmp)->RegAt(i) ||
+          x86_64::AsMachineInsnX86_64(get)->disp() - offsetof(ThreadState, cpu.x) >
+              sizeof(CPUState::x) - sizeof(uint64_t)) {
+        break;
+      }
+      auto* reload = ir->CloneInstruction(get);
+      auto local = ir->AllocVReg();
+      reload->SetRegAt(0, local);
+      repeat->SetRegAt(i, local);
+      rest.push_front(reload);
+    }
+  }
+}
+
+// Only ordinary integer operations and guest GPR transfers are safe between a
+// delayed compare and its original position. In particular, do not cross a
+// guest memory access, a FLAGS consumer or a write to either captured input.
+static bool CanDelayCompareAcross(const MachineInsn* op, const MachineInsn* cmp, MachineReg raw) {
+  if (op->recovery_bb() || op->recovery_pc()) return false;
+  switch (op->opcode()) {
+    case kMachineOpMovqRegMemBaseDisp:
+    case kMachineOpMovqMemBaseDispReg: {
+      const int base = op->opcode() == kMachineOpMovqRegMemBaseDisp ? 1 : 0;
+      const auto disp = x86_64::AsMachineInsnX86_64(op)->disp();
+      if (op->RegAt(base) != x86_64::kMachineRegRBP ||
+          disp - offsetof(ThreadState, cpu.x) > sizeof(CPUState::x) - sizeof(uint64_t)) {
+        return false;
+      }
+      break;
+    }
+    case kMachineOpPseudoCopy:
+    case kMachineOpMovlRegReg:
+    case kMachineOpMovqRegImm:
+    case kMachineOpAddlRegImm:
+    case kMachineOpAddqRegImm:
+    case kMachineOpAddlRegReg:
+    case kMachineOpAddqRegReg:
+    case kMachineOpImullRegReg:
+    case kMachineOpImulqRegReg:
+    case kMachineOpShrlRegImm:
+    case kMachineOpShrqRegImm:
+    case kMachineOpAndlRegImm:
+    case kMachineOpAndqRegReg:
+      break;
+    default:
+      return false;
+  }
+  for (int i = 0; i < op->NumRegOperands(); ++i) {
+    if (op->RegAt(i) == raw) return false;
+    if (op->RegKindAt(i).IsInput() && (op->RegAt(i) == x86_64::kMachineRegFLAGS ||
+                                       op->RegKindAt(i).RegClass()->IsSubsetOf(&x86_64::kFLAGS)))
+      return false;
+    if (!op->RegKindAt(i).IsDef()) continue;
+    for (int j = 0; j < cmp->NumRegOperands(); ++j) {
+      if (cmp->RegKindAt(j).IsInput() && op->RegAt(i) == cmp->RegAt(j)) return false;
+    }
+  }
+  return true;
 }
 
 void HeavyOptimizerFrontend::Finalize(GuestAddr stop_pc) {
@@ -2847,6 +3193,69 @@ void HeavyOptimizerFrontend::Finalize(GuestAddr stop_pc) {
   }
 
   ResolveJumps();
+  FuseCondSelects();
+  FoldUnsignedCompareNZCV();
+  // A B.EQ/B.NE separated from CMP/TST by integer arithmetic could not use
+  // the host flags at decode time. Direct entries have now split the blocks,
+  // so a matching setter in this same block dominates the entire gap.
+  using HostCond = x86_64::Assembler::Condition;
+  for (auto* bb : builder_.ir()->bb_list()) {
+    auto& list = bb->insn_list();
+    if (list.size() < 8 || list.back()->opcode() != kMachineOpPseudoCondBranch ||
+        bb->out_edges().size() != 2)
+      continue;
+    auto* branch = static_cast<PseudoCondBranch*>(list.back());
+    auto test = std::prev(list.end(), 2);
+    auto load = std::prev(test);
+    if ((*test)->opcode() != kMachineOpTestwRegImm ||
+        x86_64::AsMachineInsnX86_64(*test)->imm() != CPUState::kFlagZero ||
+        (*load)->opcode() != kMachineOpMovwRegMemBaseDisp ||
+        (*load)->RegAt(1) != x86_64::kMachineRegRBP ||
+        x86_64::AsMachineInsnX86_64(*load)->disp() != offsetof(ThreadState, cpu.flags) ||
+        (*load)->RegAt(0) != (*test)->RegAt(0) || (*test)->RegAt(1) != branch->RegAt(0) ||
+        (branch->cond() != HostCond::kZero && branch->cond() != HostCond::kNotZero))
+      continue;
+    auto store = std::prev(load);
+    size_t gap = 0;
+    while (store != list.begin() && !IsNZCVStore(*store) && gap < kMaxNZCVGapInsns) {
+      --store;
+      ++gap;
+    }
+    if (!gap || store == list.begin() || !IsNZCVStore(*store)) continue;
+    auto read = store;
+    auto cond =
+        branch->cond() == HostCond::kZero ? Decoder::Condition::kNe : Decoder::Condition::kEq;
+    auto tail = MatchNZCVStoreTail(cond, list.begin(), read);
+    if (!tail || read == list.begin() || tail->host_flags != branch->RegAt(0)) continue;
+    auto cmp = std::prev(read);
+    const auto opcode = (*cmp)->opcode();
+    if (opcode != kMachineOpCmpqRegReg && opcode != kMachineOpCmplRegReg &&
+        opcode != kMachineOpCmpqRegImm && opcode != kMachineOpCmplRegImm &&
+        opcode != kMachineOpTestqRegReg && opcode != kMachineOpTestlRegReg)
+      continue;
+    if ((*cmp)->RegAt((*cmp)->NumRegOperands() - 1) != tail->host_flags ||
+        !std::all_of(std::next(store), load, [&](const MachineInsn* op) {
+          return CanDelayCompareAcross(op, *cmp, tail->raw);
+        }))
+      continue;
+    auto* left = bb->out_edges()[0]->dst();
+    auto* right = bb->out_edges()[1]->dst();
+    if (left == bb || right == bb || left == builder_.ir()->bb_list().front() ||
+        right == builder_.ir()->bb_list().front() || left->in_edges().size() != 1 ||
+        right->in_edges().size() != 1)
+      continue;
+    // Keep the exact NZCV packing on both exits. The compare's inputs remain
+    // live in vregs from their original reads, even if a guest slot changes.
+    for (auto it = store; it != read; --it) {
+      left->insn_list().push_front(builder_.ir()->CloneInstruction(*it));
+    }
+    right->insn_list().splice(right->insn_list().begin(), list, std::next(read), std::next(store));
+    list.splice(load, list, cmp, std::next(read));
+    list.erase(load, std::next(test));
+    branch->set_cond(tail->host_cond);
+  }
+  // ResolveJumps has exposed all direct entries that could bypass the mask or MOV.
+  ReuseMaskedAddresses(builder_.ir());
 }
 
 // ---------------------------------------------------------------------------
@@ -4643,7 +5052,7 @@ void HeavyOptimizerFrontend::FpIntConversion(const Decoder::FpIntConvArgs& args)
 // FSQRT, FRINT*, FCVT (precision change) are lowered below (SQRTSS/SQRTSD,
 // ROUNDSS/ROUNDSD, CVTSS2SD/CVTSD2SS). BFCVT, FCVT-to-half (F16C), FP16, and
 // ftype=10 still bail: their SSE ops are not allowlisted for the ARM64 backend.
-void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
+void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args& args) {
   if (!success()) {
     return;
   }
@@ -4698,7 +5107,7 @@ void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
       builder_.Gen<x86_64::MovdqaXRegXReg>(addend.machine_reg(), w.machine_reg());
       builder_.Gen<x86_64::PandXRegXReg>(addend.machine_reg(), signbit.machine_reg());  // sign of x
       FpRegister halfc = AllocTempSimdReg();
-      builder_.Gen<x86_64::MovdXRegReg>(halfc.machine_reg(), GetImm(uint64_t{0x3F000000u}));  // 0.5f
+      builder_.Gen<x86_64::MovdXRegReg>(halfc.machine_reg(), GetImm(uint64_t{0x3EFFFFFFu}));  // pred(0.5f): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PorXRegXReg>(addend.machine_reg(), halfc.machine_reg());  // copysign(0.5,x)
       builder_.Gen<x86_64::AddssXRegXReg>(w.machine_reg(), addend.machine_reg());
       builder_.Gen<x86_64::RoundpsXRegXRegImm>(w.machine_reg(), w.machine_reg(), int8_t{0x03});
@@ -4917,7 +5326,7 @@ void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
       builder_.Gen<x86_64::PsllqXRegImm>(sign.machine_reg(), int8_t{63});  // 0x8000...0
       builder_.Gen<x86_64::PandXRegXReg>(sign.machine_reg(), val.machine_reg());
       builder_.Gen<x86_64::MovqXRegReg>(half.machine_reg(),
-                                        GetImm(uint64_t{0x3FE0000000000000}));  // 0.5d
+                                  GetImm(uint64_t{0x3FDFFFFFFFFFFFFF}));  // pred(0.5d): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
       // gate = (|x| < 2^52) ? all-ones : 0, via thresh > |x|.
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
@@ -4935,8 +5344,7 @@ void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
       builder_.Gen<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
       builder_.Gen<x86_64::PandXRegXReg>(sign.machine_reg(), val.machine_reg());
-      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(),
-                                        GetImm(uint64_t{0x3F000000}));  // 0.5f
+      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
       // gate = (|x| < 2^23) ? all-ones : 0, via thresh > |x|.
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
@@ -5001,7 +5409,7 @@ void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
 // FMUL/FDIV/FADD/FSUB, FMAX/FMIN/FMAXNM/FMINNM (opcode 0b0100..0b0111), and
 // FNMUL (0b1000) are wired here. FP16 (ftype=0b11) and the reserved ftype=0b10
 // bail: their intrinsics/SSE ops are not available in this tier.
-void HeavyOptimizerFrontend::FpDataProc2(const Decoder::FpDataProc2Args& args) {
+void HeavyOptimizerFrontend::FpDataProc2Lowering(const Decoder::FpDataProc2Args& args) {
   if (!success()) {
     return;
   }
@@ -6608,7 +7016,7 @@ HeavyOptimizerFrontend::FpRegister HeavyOptimizerFrontend::EmitArmFpMinMax(FpReg
 //     Handled in a self-contained pre-switch block (result register varies).
 // Everything else (saturating, shifts, polynomial, FP, pairwise, widening,
 // CMTST, etc.) bails to the lite translator/interpreter.
-void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
+void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThreeSameArgs& args) {
   if (!success()) {
     return;
   }
@@ -6925,6 +7333,12 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
           break;
       }
     } else {
+      if (!args.q) {
+        // The upper two lanes are inactive. Replicate the low pair before
+        // arithmetic so a signaling NaN or 0/0 there cannot affect FPSR.
+        builder_.Gen<x86_64::MovlhpsXRegXReg>(xn.machine_reg(), xn.machine_reg());
+        builder_.Gen<x86_64::MovlhpsXRegXReg>(xm.machine_reg(), xm.machine_reg());
+      }
       switch (args.opcode) {
         case Decoder::AdvSimdThreeSameOpcode::kFaddV:
           builder_.Gen<x86_64::AddpsXRegXReg>(xn.machine_reg(), xm.machine_reg());
@@ -7292,8 +7706,7 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
   // behaviour (zero for the logical forms, sign-fill for VPSRAVD, which
   // saturates the count to 31) matches ARM exactly. 64-bit lanes use
   // VPSLLVQ/VPSRLVQ, with two SSE tricks where AVX2 has no instruction:
-  //   * sign-extending the low byte of a qword lane has no PSRAQ-by-imm, so
-  //     sext8(b) = (b & 0xFF) ^ 0x80 - 0x80 per lane;
+  //   * pack the low dwords before sign-extending their low bytes to qwords;
   //   * SSHL's arithmetic right shift has no VPSRAVQ below AVX-512, so
   //     sar(v, s) = ((v ^ m) >>logical s) ^ m with m = (v < 0 ? ~0 : 0) from
   //     PCMPGTQ -- for s >= 64 the logical shift gives 0 and the XOR restores
@@ -7326,9 +7739,6 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
     // Per-dword variable shift of xa by the signed counts in xsh (already
     // sign-extended to dwords).
     auto shift_dwords = [&](FpRegister xv, FpRegister xcount) {
-      FpRegister xisneg = AllocZeroedSimdReg();
-      builder_.Gen<x86_64::PcmpgtdXRegXReg>(xisneg.machine_reg(), xcount.machine_reg());
-
       FpRegister xleft = AllocTempSimdReg();
       builder_.Gen<x86_64::VpsllvdXRegXRegXReg>(
           xleft.machine_reg(), xv.machine_reg(), xcount.machine_reg());
@@ -7344,12 +7754,17 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
             xright.machine_reg(), xv.machine_reg(), xs.machine_reg());
       }
 
-      FpRegister xres = AllocTempSimdReg();
-      builder_.Gen<x86_64::MovdqaXRegXReg>(xres.machine_reg(), xisneg.machine_reg());
-      builder_.Gen<x86_64::PandXRegXReg>(xres.machine_reg(), xright.machine_reg());
-      builder_.Gen<x86_64::PandnXRegXReg>(xisneg.machine_reg(), xleft.machine_reg());
-      builder_.Gen<x86_64::PorXRegXReg>(xres.machine_reg(), xisneg.machine_reg());
-      return xres;
+      // A negative count is out of range for a logical shift, so the
+      // inactive direction already contributes zero. For count zero both
+      // directions return the input and OR is idempotent. Only arithmetic
+      // right shift needs a mask, since an oversized count broadcasts sign.
+      if (is_signed) {
+        FpRegister neg = AllocZeroedSimdReg();
+        builder_.Gen<x86_64::PcmpgtdXRegXReg>(neg.machine_reg(), xcount.machine_reg());
+        builder_.Gen<x86_64::PandXRegXReg>(xright.machine_reg(), neg.machine_reg());
+      }
+      builder_.Gen<x86_64::PorXRegXReg>(xleft.machine_reg(), xright.machine_reg());
+      return xleft;
     };
 
     if (args.size == 0b10) {
@@ -7392,22 +7807,12 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
       return;
     }
 
-    // 64-bit lanes. shift = sext8(lane & 0xFF) = ((lane & 0xFF) ^ 0x80) - 0x80.
-    Register gp80 = std::get<0>(Gen<x86_64::MovqRegImm>(int64_t{0x80}));
-    FpRegister x80 = AllocTempSimdReg();
-    builder_.Gen<x86_64::MovqXRegReg>(x80.machine_reg(), gp80);
-    builder_.Gen<x86_64::PunpcklqdqXRegXReg>(x80.machine_reg(), x80.machine_reg());
-    Register gpff = std::get<0>(Gen<x86_64::MovqRegImm>(int64_t{0xFF}));
-    FpRegister xff = AllocTempSimdReg();
-    builder_.Gen<x86_64::MovqXRegReg>(xff.machine_reg(), gpff);
-    builder_.Gen<x86_64::PunpcklqdqXRegXReg>(xff.machine_reg(), xff.machine_reg());
-
-    builder_.Gen<x86_64::PandXRegXReg>(xsh.machine_reg(), xff.machine_reg());
-    builder_.Gen<x86_64::PxorXRegXReg>(xsh.machine_reg(), x80.machine_reg());
-    builder_.Gen<x86_64::PsubqXRegXReg>(xsh.machine_reg(), x80.machine_reg());
-
-    FpRegister xisneg = AllocZeroedSimdReg();
-    builder_.Gen<x86_64::PcmpgtqXRegXReg>(xisneg.machine_reg(), xsh.machine_reg());
+    // Select dwords 0 and 2, then sign-extend just the count byte.
+    builder_.Gen<x86_64::PshufdXRegXRegImm>(
+        xsh.machine_reg(), xsh.machine_reg(), static_cast<int8_t>(0x88));
+    builder_.Gen<x86_64::PslldXRegImm>(xsh.machine_reg(), int8_t{24});
+    builder_.Gen<x86_64::PsradXRegImm>(xsh.machine_reg(), int8_t{24});
+    builder_.Gen<x86_64::PmovsxdqXRegXReg>(xsh.machine_reg(), xsh.machine_reg());
 
     FpRegister xleft = AllocTempSimdReg();
     builder_.Gen<x86_64::VpsllvqXRegXRegXReg>(
@@ -7427,18 +7832,18 @@ void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArg
       builder_.Gen<x86_64::VpsrlvqXRegXRegXReg>(
           xshifted.machine_reg(), xright.machine_reg(), xs.machine_reg());
       builder_.Gen<x86_64::PxorXRegXReg>(xshifted.machine_reg(), xm.machine_reg());
+      // Sign restoration also fills inactive lanes. Retain negative counts only.
+      FpRegister neg = AllocZeroedSimdReg();
+      builder_.Gen<x86_64::PcmpgtqXRegXReg>(neg.machine_reg(), xsh.machine_reg());
+      builder_.Gen<x86_64::PandXRegXReg>(xshifted.machine_reg(), neg.machine_reg());
       xright = xshifted;
     } else {
       builder_.Gen<x86_64::VpsrlvqXRegXRegXReg>(
           xright.machine_reg(), xa.machine_reg(), xs.machine_reg());
     }
 
-    FpRegister xres = AllocTempSimdReg();
-    builder_.Gen<x86_64::MovdqaXRegXReg>(xres.machine_reg(), xisneg.machine_reg());
-    builder_.Gen<x86_64::PandXRegXReg>(xres.machine_reg(), xright.machine_reg());
-    builder_.Gen<x86_64::PandnXRegXReg>(xisneg.machine_reg(), xleft.machine_reg());
-    builder_.Gen<x86_64::PorXRegXReg>(xres.machine_reg(), xisneg.machine_reg());
-    SetVRegFull(args.rd, xres, /*q=*/true);
+    builder_.Gen<x86_64::PorXRegXReg>(xleft.machine_reg(), xright.machine_reg());
+    SetVRegFull(args.rd, xleft, /*q=*/true);
     return;
   }
 
@@ -9656,7 +10061,7 @@ void HeavyOptimizerFrontend::AdvSimdSingleStruct(const Decoder::AdvSimdSingleStr
 // same way AdvSimdThreeSame does. Every other opcode bails to the lite tier
 // (UndefinedReturningVoid) — emit NOTHING before a bail. Q=0 upper-half zeroing
 // is handled by SetVRegFull. The lowerings match lite_translator.h exactly.
-void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
+void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwoRegMiscArgs& args) {
   if (!success()) {
     return;
   }
@@ -10222,29 +10627,30 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
       return;
     }
 
-    // XTN/XTN2 Vd.<Tb>, Vn.<Ta> — truncating narrow: keep the low half of each
-    // element. size=00 (8H->8B) / size=01 (4S->4H): mask off the high half of
-    // every lane, then PACKUSWB/PACKUSDW into the low 64 (the mask guarantees
-    // all values sit in the unsigned pack's non-saturating range, so the pack
-    // is a pure truncation). size=10 (.2D->.2S): PSHUFD gathers dwords {0,2}
-    // into the low 64. Q=0 zero-extends the upper 64; Q=1 (XTN2) merges into
-    // Vd's high 64. size=11 is reserved and bails. Mirrors lite kXtn.
+    // XTN/XTN2 discard the upper half of each lane without affecting FPSR.QC.
+    // SetVRegNarrow consumes only the low 64 bits of the shuffle result.
     case Decoder::AdvSimdTwoRegMiscOpcode::kXtn: {
       FpRegister xn = AllocTempSimdReg();
       builder_.GenGetSimd<16>(xn.machine_reg(), vn_off);
       if (args.size == 0b00 || args.size == 0b01) {
-        FpRegister xz = AllocZeroedSimdReg();
-        FpRegister xm = AllocTempSimdReg();
-        Register mlo = std::get<0>(Gen<x86_64::MovqRegImm>(
-            args.size == 0b00 ? int64_t{0x00FF00FF00FF00FFLL}
-                              : int64_t{0x0000FFFF0000FFFFLL}));
-        builder_.Gen<x86_64::MovqXRegReg>(xm.machine_reg(), mlo);
-        builder_.Gen<x86_64::PunpcklqdqXRegXReg>(xm.machine_reg(), xm.machine_reg());
-        builder_.Gen<x86_64::PandXRegXReg>(xn.machine_reg(), xm.machine_reg());
-        if (args.size == 0b00) {
-          builder_.Gen<x86_64::PackuswbXRegXReg>(xn.machine_reg(), xz.machine_reg());
+        if (host_platform::kHasSSSE3) {
+          // Gather bytes {0,2,...,14} or halfwords {0,2,4,6} directly.
+          Register indices = std::get<0>(Gen<x86_64::MovqRegImm>(
+              args.size == 0b00 ? int64_t{0x0e0c0a0806040200LL} : int64_t{0x0d0c090805040100LL}));
+          FpRegister mask = AllocTempSimdReg();
+          builder_.Gen<x86_64::MovqXRegReg>(mask.machine_reg(), indices);
+          builder_.Gen<x86_64::PshufbXRegXReg>(xn.machine_reg(), mask.machine_reg());
         } else {
-          builder_.Gen<x86_64::PackusdwXRegXReg>(xn.machine_reg(), xz.machine_reg());
+          // SSE2: sign-extend the low half so signed packing cannot saturate.
+          if (args.size == 0b00) {
+            builder_.Gen<x86_64::PsllwXRegImm>(xn.machine_reg(), int8_t{8});
+            builder_.Gen<x86_64::PsrawXRegImm>(xn.machine_reg(), int8_t{8});
+            builder_.Gen<x86_64::PacksswbXRegXReg>(xn.machine_reg(), xn.machine_reg());
+          } else {
+            builder_.Gen<x86_64::PslldXRegImm>(xn.machine_reg(), int8_t{16});
+            builder_.Gen<x86_64::PsradXRegImm>(xn.machine_reg(), int8_t{16});
+            builder_.Gen<x86_64::PackssdwXRegXReg>(xn.machine_reg(), xn.machine_reg());
+          }
         }
       } else if (args.size == 0b10) {
         builder_.Gen<x86_64::PshufdXRegXRegImm>(xn.machine_reg(), xn.machine_reg(),
@@ -11264,7 +11670,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(copysign.machine_reg(), copysign.machine_reg());
       builder_.Gen<x86_64::PslldXRegImm>(copysign.machine_reg(), int8_t{31});  // 0x80000000
       builder_.Gen<x86_64::PandXRegXReg>(copysign.machine_reg(), xn.machine_reg());  // sign bit
-      Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3F000000)));  // 0.5
+      Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3EFFFFFF)));  // pred(0.5): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), gp_half);
       builder_.Gen<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
       builder_.Gen<x86_64::PorXRegXReg>(copysign.machine_reg(), half.machine_reg());  // sign|0.5
@@ -11449,7 +11855,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
         FpRegister smask = AllocOnesSimdReg();
         builder_.Gen<x86_64::PslldXRegImm>(smask.machine_reg(), int8_t{31});  // 0x80000000/dword
         FpRegister half = AllocTempSimdReg();
-        builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
+        builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
         builder_.Gen<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
         auto rinta = [&](FpRegister x) {
           FpRegister t = AllocTempSimdReg();
@@ -11478,7 +11884,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
       builder_.Gen<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
       builder_.Gen<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
       builder_.Gen<x86_64::PandXRegXReg>(sign.machine_reg(), xn.machine_reg());
-      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
+      builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
       builder_.Gen<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
       builder_.Gen<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
       // gate = (|x| < 2^23) ? all-ones : 0, via thresh > |x| (signed PCMPGTD).
@@ -11852,89 +12258,19 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscA
       return;
     }
 
-    // FRECPE / FRSQRTE (vector, FP32 .2S/.4S size=10, FP64 .2D size=11). ARM
-    // only requires ~8 bits of estimate precision; the interpreter and lite both
-    // compute the FULL-precision reciprocal (1/x) / reciprocal-sqrt (1/sqrt(x)),
-    // so this mirror is bit-exact vs the interpreter. FRECPE endpoints fall out
-    // of SSE divide (±0->±inf, ±inf->±0, NaN->NaN). FRSQRTE needs the
-    // (src<=0 || isNaN)->default-qNaN blend. FP16 and the reserved .1D bail.
-    // Mirrors lite's kFrecpeV/kFrsqrteV.
+    // FRECPE / FRSQRTE, .2S/.4S/.2D. FP16 and the reserved .1D bail.
     case Decoder::AdvSimdTwoRegMiscOpcode::kFrecpeV:
     case Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV: {
-      if (args.is_fp16) { UndefinedReturningVoid(); return; }
-      if (args.size != 0b10 && args.size != 0b11) { UndefinedReturningVoid(); return; }
-      const bool is_double = (args.size & 1);
-      if (is_double && !args.q) { UndefinedReturningVoid(); return; }
-      const bool is_rsqrt =
-          (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV);
-      FpRegister src = AllocTempSimdReg();
-      builder_.GenGetSimd<16>(src.machine_reg(), vn_off);
-      // recip = broadcast(1.0).
-      FpRegister recip = AllocTempSimdReg();
-      if (is_double) {
-        builder_.Gen<x86_64::MovqXRegReg>(
-            recip.machine_reg(), GetImm(uint64_t{0x3FF0000000000000}));
-        builder_.Gen<x86_64::PshufdXRegXRegImm>(
-            recip.machine_reg(), recip.machine_reg(), int8_t{0x44});
-      } else {
-        builder_.Gen<x86_64::MovdXRegReg>(
-            recip.machine_reg(), GetImm(uint64_t{0x3F800000}));
-        builder_.Gen<x86_64::PshufdXRegXRegImm>(
-            recip.machine_reg(), recip.machine_reg(), int8_t{0x00});
-      }
-      if (!is_rsqrt) {
-        // FRECPE: recip = 1.0 / src.
-        if (is_double) {
-          builder_.Gen<x86_64::DivpdXRegXReg>(recip.machine_reg(), src.machine_reg());
-        } else {
-          builder_.Gen<x86_64::DivpsXRegXReg>(recip.machine_reg(), src.machine_reg());
-        }
-        SetVRegFull(args.rd, recip, args.q);
+      const bool is_double = args.size & 1;
+      if (args.is_fp16 || (args.size & 0b10) == 0 || (is_double && !args.q)) {
+        UndefinedReturningVoid();
         return;
       }
-      // FRSQRTE: recip = 1.0 / sqrt(src), then blend qNaN where src<=0 || NaN.
-      FpRegister sq = AllocTempSimdReg();
-      if (is_double) {
-        builder_.Gen<x86_64::SqrtpdXRegXReg>(sq.machine_reg(), src.machine_reg());
-        builder_.Gen<x86_64::DivpdXRegXReg>(recip.machine_reg(), sq.machine_reg());
-      } else {
-        builder_.Gen<x86_64::SqrtpsXRegXReg>(sq.machine_reg(), src.machine_reg());
-        builder_.Gen<x86_64::DivpsXRegXReg>(recip.machine_reg(), sq.machine_reg());
-      }
-      // mask = (src <= 0) | isNaN(src).
-      FpRegister zero = AllocZeroedSimdReg();
-      FpRegister mask = AllocTempSimdReg();
-      builder_.Gen<x86_64::MovdqaXRegXReg>(mask.machine_reg(), src.machine_reg());
-      FpRegister nan_mask = AllocTempSimdReg();
-      builder_.Gen<x86_64::MovdqaXRegXReg>(nan_mask.machine_reg(), src.machine_reg());
-      if (is_double) {
-        builder_.Gen<x86_64::CmplepdXRegXReg>(mask.machine_reg(), zero.machine_reg());
-        builder_.Gen<x86_64::CmpunordpdXRegXReg>(
-            nan_mask.machine_reg(), nan_mask.machine_reg());
-      } else {
-        builder_.Gen<x86_64::CmplepsXRegXReg>(mask.machine_reg(), zero.machine_reg());
-        builder_.Gen<x86_64::CmpunordpsXRegXReg>(
-            nan_mask.machine_reg(), nan_mask.machine_reg());
-      }
-      builder_.Gen<x86_64::PorXRegXReg>(mask.machine_reg(), nan_mask.machine_reg());
-      // qnan = broadcast(default qNaN).
-      FpRegister qnan = AllocTempSimdReg();
-      if (is_double) {
-        builder_.Gen<x86_64::MovqXRegReg>(
-            qnan.machine_reg(), GetImm(uint64_t{0x7FF8000000000000}));
-        builder_.Gen<x86_64::PshufdXRegXRegImm>(
-            qnan.machine_reg(), qnan.machine_reg(), int8_t{0x44});
-      } else {
-        builder_.Gen<x86_64::MovdXRegReg>(
-            qnan.machine_reg(), GetImm(uint64_t{0x7FC00000}));
-        builder_.Gen<x86_64::PshufdXRegXRegImm>(
-            qnan.machine_reg(), qnan.machine_reg(), int8_t{0x00});
-      }
-      // result = (mask & qnan) | (~mask & recip).
-      builder_.Gen<x86_64::PandXRegXReg>(qnan.machine_reg(), mask.machine_reg());
-      builder_.Gen<x86_64::PandnXRegXReg>(mask.machine_reg(), recip.machine_reg());
-      builder_.Gen<x86_64::PorXRegXReg>(qnan.machine_reg(), mask.machine_reg());
-      SetVRegFull(args.rd, qnan, args.q);
+      EmitFpEstimate(args.rd,
+                     args.rn,
+                     args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFrsqrteV,
+                     is_double,
+                     is_double || !args.q ? 2 : 4);
       return;
     }
 
@@ -12281,6 +12617,15 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
     SetVRegFull(args.rd, xres, /*q=*/false);
     return;
   }
+  if (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrecpe ||
+      args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrsqrte) {
+    EmitFpEstimate(args.rd,
+                   args.rn,
+                   args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrsqrte,
+                   args.size & 1,
+                   1);
+    return;
+  }
   // FCVTAS / FCVTAU scalar (S): float -> integer, round-to-nearest ties-away.
   // x86 ROUNDPS has no ties-away mode, so mirror the vector kFcvtasV/kFcvtauV
   // FRINTA trick (see AdvSimdTwoRegMisc) on a lane-0-scrubbed source: per-lane
@@ -12297,6 +12642,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
     }
     const bool is_unsigned =
         (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau);
+    FpRoundNearestGuard();
     const int32_t vn_off_a =
         GetVRegOffset(args.rn);
     FpRegister xn = AllocTempSimdReg();
@@ -12314,7 +12660,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
     builder_.Gen<x86_64::PcmpeqdXRegXReg>(copysign.machine_reg(), copysign.machine_reg());
     builder_.Gen<x86_64::PslldXRegImm>(copysign.machine_reg(), int8_t{31});  // 0x80000000
     builder_.Gen<x86_64::PandXRegXReg>(copysign.machine_reg(), xn.machine_reg());  // sign bit
-    Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3F000000)));  // 0.5
+    Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3EFFFFFF)));  // pred(0.5): 0.5 rounds 0.4999.. up
     builder_.Gen<x86_64::MovdXRegReg>(half.machine_reg(), gp_half);
     builder_.Gen<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
     builder_.Gen<x86_64::PorXRegXReg>(copysign.machine_reg(), half.machine_reg());  // sign|0.5
@@ -13373,7 +13719,7 @@ HeavyOptimizerFrontend::FpRegister HeavyOptimizerFrontend::EmitFpPairwiseMinMaxF
   return corr;
 }
 
-void HeavyOptimizerFrontend::AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
+void HeavyOptimizerFrontend::AdvSimdScalarPairwiseLowering(const Decoder::AdvSimdScalarPairwiseArgs& args) {
   if (!success()) {
     return;
   }
@@ -16303,16 +16649,16 @@ Register HeavyOptimizerFrontend::EmitShiftImm(Register src,
 // because RemoveLocalGuestContextAccesses keys dead-store elimination on the
 // store displacement alone (not its width): a later MOVSD to the same v[reg]
 // offset would otherwise erase a preceding 16-byte zero-store and leave the
-// upper 8 bytes stale. We merge `value`'s lane 0 into a zeroed XMM (MOVSS/
-// MOVSD reg-reg preserve the dest's upper lanes), then store it once.
+// upper 8 bytes stale. MOVQ clears the high half on a D write. For S, MOVSS
+// preserves the destination's upper lanes and still needs a zeroed XMM.
 void HeavyOptimizerFrontend::SetVRegScalar(uint8_t reg, FpRegister value, bool is_double) {
   if (!success()) {
     return;
   }
   const int32_t off = GetVRegOffset(reg);
-  FpRegister merged = AllocZeroedSimdReg();
+  FpRegister merged = is_double ? AllocTempSimdReg() : AllocZeroedSimdReg();
   if (is_double) {
-    builder_.Gen<x86_64::MovsdXRegXReg>(merged.machine_reg(), value.machine_reg());
+    builder_.Gen<x86_64::MovqXRegXReg>(merged.machine_reg(), value.machine_reg());
   } else {
     builder_.Gen<x86_64::MovssXRegXReg>(merged.machine_reg(), value.machine_reg());
   }
@@ -16322,13 +16668,13 @@ void HeavyOptimizerFrontend::SetVRegScalar(uint8_t reg, FpRegister value, bool i
 
 // Write a scalar value held in a GP register (low 4 bytes for S, low 8 for D)
 // to guest V[reg], zeroing the upper bytes. Same single-MOVDQA-store rationale
-// as SetVRegScalar: move the GP value into lane 0 of a zeroed XMM, store once.
+// as SetVRegScalar: both GP-to-XMM moves zero all bits above lane 0.
 void HeavyOptimizerFrontend::SetVRegScalarFromGp(uint8_t reg, Register value, bool is_double) {
   if (!success()) {
     return;
   }
   const int32_t off = GetVRegOffset(reg);
-  FpRegister merged = AllocZeroedSimdReg();
+  FpRegister merged = AllocTempSimdReg();
   if (is_double) {
     // MOVQ xmm, r64 zero-extends into the XMM (upper 64 cleared).
     builder_.Gen<x86_64::MovqXRegReg>(merged.machine_reg(), value);
@@ -16343,9 +16689,8 @@ void HeavyOptimizerFrontend::SetVRegScalarFromGp(uint8_t reg, Register value, bo
 // Write a full or D-form vector result to guest V[reg]. For the Q-form
 // (q == true) all 128 bits of `value` are committed. For the D-form
 // (q == false) the upper 64 bits MUST be zeroed (ARM64 writes of a 64-bit
-// vector clear the rest of the register), so the low 64 bits of `value` are
-// merged (MOVSD reg-reg, which copies the low 8 bytes and preserves the
-// destination's upper lanes) into a PXOR-zeroed XMM before the store. Both
+// vector clear the rest of the register). MOVQ copies the low 64 bits and
+// clears the upper half in one instruction, without a zero temporary. Both
 // paths use ONE 16-byte MOVDQA store at the v[reg] displacement, matching the
 // single-store discipline of SetVRegScalar so RemoveLocalGuestContextAccesses
 // forwards and dead-store-eliminates correctly (it keys on the store
@@ -16359,16 +16704,13 @@ void HeavyOptimizerFrontend::SetVRegFull(uint8_t reg, FpRegister value, bool q) 
     builder_.GenSetSimd<16>(off, value.machine_reg());
     return;
   }
-  FpRegister merged = AllocZeroedSimdReg();
-  builder_.Gen<x86_64::MovsdXRegXReg>(merged.machine_reg(), value.machine_reg());
+  FpRegister merged = AllocTempSimdReg();
+  builder_.Gen<x86_64::MovqXRegXReg>(merged.machine_reg(), value.machine_reg());
   builder_.GenSetSimd<16>(off, merged.machine_reg());
 }
 
-// Commit a narrowing-op result: the narrowed lanes occupy the low 64 bits of
-// `narrowed`. Q=0 stores them to Vd.low with the upper 64 zeroed; Q=1 (the
-// "2" form) shifts them into Vd.high (PSLLDQ by 8) while preserving Vd's
-// existing low 64 (masked via MOVSD into a zeroed reg, then POR). Mirrors the
-// Q=0/Q2 store discipline of lite_translator.h's XTN/SQXTN family.
+// Q=0 clears Vd.high. Q=1 joins the old Vd.low and the narrowed result
+// with one PUNPCKLQDQ, ignoring both inputs' upper halves.
 void HeavyOptimizerFrontend::SetVRegNarrow(uint8_t rd, FpRegister narrowed, bool q) {
   if (!success()) {
     return;
@@ -16377,14 +16719,10 @@ void HeavyOptimizerFrontend::SetVRegNarrow(uint8_t rd, FpRegister narrowed, bool
     SetVRegFull(rd, narrowed, /*q=*/false);
     return;
   }
-  const int32_t vd_off = GetVRegOffset(rd);
-  builder_.Gen<x86_64::PslldqXRegImm>(narrowed.machine_reg(), int8_t{8});
   FpRegister xd = AllocTempSimdReg();
-  FpRegister xd_low = AllocZeroedSimdReg();
-  builder_.GenGetSimd<16>(xd.machine_reg(), vd_off);
-  builder_.Gen<x86_64::MovsdXRegXReg>(xd_low.machine_reg(), xd.machine_reg());
-  builder_.Gen<x86_64::PorXRegXReg>(narrowed.machine_reg(), xd_low.machine_reg());
-  SetVRegFull(rd, narrowed, /*q=*/true);
+  builder_.GenGetSimd<16>(xd.machine_reg(), GetVRegOffset(rd));
+  builder_.Gen<x86_64::PunpcklqdqXRegXReg>(xd.machine_reg(), narrowed.machine_reg());
+  SetVRegFull(rd, xd, /*q=*/true);
 }
 
 // AdvSIMDExpandImm (ARM ARM): the 128-bit MOVI/MVNI/FMOV(vector) immediate as
@@ -16435,5 +16773,251 @@ __uint128_t HeavyOptimizerFrontend::ExpandSimdModifiedImmJit(uint8_t op, uint8_t
   if (q) result |= static_cast<__uint128_t>(imm64) << 64;
   return result;
 }
+
+Register HeavyOptimizerFrontend::TestNaNMask(SimdReg nan_mask, int bytes) {
+  if (bytes == 16) {
+    // CMPUNORD produces all ones or zero per lane. A double contributes
+    // two identical sign bits, so MOVMSKPS tests either shape in one move.
+    Register bits = std::get<0>(Gen<x86_64::MovmskpsRegXReg>(nan_mask.machine_reg()));
+    return std::get<0>(Gen<x86_64::TestlRegReg>(bits, bits));
+  }
+  Register low = std::get<0>(Gen<x86_64::MovqRegXReg>(nan_mask.machine_reg()));
+  if (bytes == 4) return std::get<0>(Gen<x86_64::TestlRegReg>(low, low));
+  return std::get<0>(Gen<x86_64::TestqRegReg>(low, low));
+}
+
+void HeavyOptimizerFrontend::FpNaNGuardSources(std::initializer_list<uint8_t> srcs,
+                                               bool is_double,
+                                               int lanes) {
+  if (!success()) {
+    return;
+  }
+  FpRegister any = AllocTempSimdReg();
+  bool first = true;
+  for (uint8_t src : srcs) {
+    FpRegister x = first ? any : AllocTempSimdReg();
+    builder_.GenGetSimd<16>(x.machine_reg(), GetVRegOffset(src));
+    if (is_double) {
+      builder_.Gen<x86_64::CmpunordpdXRegXReg>(x.machine_reg(), x.machine_reg());
+    } else {
+      builder_.Gen<x86_64::CmpunordpsXRegXReg>(x.machine_reg(), x.machine_reg());
+    }
+    if (!first) builder_.Gen<x86_64::PorXRegXReg>(any.machine_reg(), x.machine_reg());
+    first = false;
+  }
+  Register flags = TestNaNMask(any, lanes * (is_double ? 8 : 4));
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, exit_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
+  builder_.StartBasicBlock(exit_bb);
+  builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
+  builder_.StartBasicBlock(cont_bb);
+}
+
+void HeavyOptimizerFrontend::FpRoundNearestGuard() {
+  if (!success()) {
+    return;
+  }
+  Register fpcr = std::get<0>(Gen<x86_64::MovlRegOp>(
+      {.base = x86_64::kMachineRegRBP,
+       .disp = static_cast<int32_t>(offsetof(ThreadState, cpu.cached_fpcr))}));
+  Register flags = std::get<0>(Gen<x86_64::TestlRegImm>(fpcr, int32_t{3 << 22}));  // FPCR.RMode
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, exit_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
+  builder_.StartBasicBlock(exit_bb);
+  builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
+  builder_.StartBasicBlock(cont_bb);
+}
+
+void HeavyOptimizerFrontend::EmitFpEstimate(uint8_t rd,
+                                            uint8_t rn,
+                                            bool is_rsqrt,
+                                            bool is_double,
+                                            int lanes) {
+  if (!success()) {
+    return;
+  }
+  const arm64::FpEstimate& e = arm64::kFpEstimates[is_rsqrt][is_double];
+  FpRegister x = AllocTempSimdReg();
+  builder_.GenGetSimd<16>(x.machine_reg(), GetVRegOffset(rn));
+  // Zero the lanes the instruction does not read.
+  const int bytes = lanes * (is_double ? 8 : 4);
+  if (bytes != 16) {
+    builder_.Gen<x86_64::PslldqXRegImm>(x.machine_reg(), static_cast<int8_t>(16 - bytes));
+    builder_.Gen<x86_64::PsrldqXRegImm>(x.machine_reg(), static_cast<int8_t>(16 - bytes));
+  }
+  auto high = [&]() {
+    FpRegister h = AllocTempSimdReg();
+    if (is_double) {
+      builder_.Gen<x86_64::PshufdXRegXRegImm>(
+          h.machine_reg(), x.machine_reg(), static_cast<int8_t>(0b11'11'01'01));
+    } else {
+      builder_.Gen<x86_64::MovdqaXRegXReg>(h.machine_reg(), x.machine_reg());
+    }
+    return h;
+  };
+  auto splat = [&](uint32_t value) {
+    FpRegister v = AllocTempSimdReg();
+    builder_.Gen<x86_64::MovdXRegReg>(v.machine_reg(), GetImm(uint64_t{value}));
+    builder_.Gen<x86_64::PshufdXRegXRegImm>(v.machine_reg(), v.machine_reg(), int8_t{0});
+    return v;
+  };
+  // Leave for the interpreter unless every lane is in range.
+  FpRegister range = high();
+  if (!is_rsqrt) {
+    builder_.Gen<x86_64::PslldXRegImm>(range.machine_reg(), int8_t{1});
+    builder_.Gen<x86_64::PsrldXRegImm>(range.machine_reg(), int8_t{1});
+  }
+  builder_.Gen<x86_64::PadddXRegXReg>(range.machine_reg(), splat(e.range_bias).machine_reg());
+  builder_.Gen<x86_64::PcmpgtdXRegXReg>(range.machine_reg(), splat(e.range_max).machine_reg());
+  Register bits = std::get<0>(Gen<x86_64::MovmskpsRegXReg>(range.machine_reg()));
+  Register flags = std::get<0>(Gen<x86_64::TestlRegImm>(bits, (1 << (bytes / 4)) - 1));
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, exit_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
+  builder_.StartBasicBlock(exit_bb);
+  builder_.Gen<PseudoJump>(GetInsnAddr(), PseudoJump::Kind::kInterpret);
+  builder_.StartBasicBlock(cont_bb);
+
+  FpRegister index = high();
+  builder_.Gen<x86_64::PslldXRegImm>(index.machine_reg(), e.index_shl);
+  builder_.Gen<x86_64::PsrldXRegImm>(index.machine_reg(), e.index_shr);
+  FpRegister res = AllocZeroedSimdReg();
+  Register tbl =
+      std::get<0>(Gen<x86_64::MovqRegImm>(reinterpret_cast<int64_t>(e.table.data())));
+  for (int i = 0; i < lanes; ++i) {
+    const int dword = is_double ? 2 * i + 1 : i;
+    Register idx = std::get<0>(
+        Gen<x86_64::PextrwRegXRegImm>(index.machine_reg(), static_cast<int8_t>(2 * dword)));
+    Register val = std::get<0>(Gen<x86_64::MovlRegOp>(x86_64::MemoryOperand{
+        .base = tbl, .index = idx, .scale = x86_64::Assembler::kTimesFour}));
+    builder_.Gen<x86_64::PinsrdXRegRegImm>(res.machine_reg(), val, static_cast<int8_t>(dword));
+  }
+  if (is_double) {
+    builder_.Gen<x86_64::PsrlqXRegImm>(x.machine_reg(), e.exponent_shr);
+    builder_.Gen<x86_64::PsllqXRegImm>(x.machine_reg(), e.exponent_shl);
+  } else {
+    builder_.Gen<x86_64::PsrldXRegImm>(x.machine_reg(), e.exponent_shr);
+    builder_.Gen<x86_64::PslldXRegImm>(x.machine_reg(), e.exponent_shl);
+  }
+  builder_.Gen<x86_64::PsubdXRegXReg>(res.machine_reg(), x.machine_reg());
+  SetVRegFull(rd, res, /*q=*/bytes == 16);
+}
+
+void HeavyOptimizerFrontend::FpNaNGuardResult(uint8_t rd, bool is_double) {
+  if (!success()) {
+    return;
+  }
+  const int32_t off = GetVRegOffset(rd);
+  FpRegister mask = AllocTempSimdReg();
+  builder_.GenGetSimd<16>(mask.machine_reg(), off);
+  if (is_double) {
+    builder_.Gen<x86_64::CmpunordpdXRegXReg>(mask.machine_reg(), mask.machine_reg());
+  } else {
+    builder_.Gen<x86_64::CmpunordpsXRegXReg>(mask.machine_reg(), mask.machine_reg());
+  }
+  Register flags = TestNaNMask(mask, 16);  // lanes rd's instruction does not write are zero
+  auto* ir = builder_.ir();
+  auto* cur_bb = builder_.bb();
+  MachineBasicBlock* fix_bb = ir->NewBasicBlock();
+  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
+  ir->AddEdge(cur_bb, fix_bb);
+  ir->AddEdge(cur_bb, cont_bb);
+  builder_.Gen<PseudoCondBranch>(x86_64::Assembler::Condition::kNotZero, fix_bb, cont_bb, flags);
+  builder_.StartBasicBlock(fix_bb);
+  // Lanes equal to x86's default NaN (FP32 0xFFC00000, FP64 0xFFF8000000000000) get their sign
+  // cleared: Arm's default NaN.
+  FpRegister value = AllocTempSimdReg();
+  builder_.GenGetSimd<16>(value.machine_reg(), off);
+  FpRegister dn = AllocOnesSimdReg();
+  if (is_double) {
+    builder_.Gen<x86_64::PsllqXRegImm>(dn.machine_reg(), int8_t{51});
+    builder_.Gen<x86_64::PcmpeqdXRegXReg>(dn.machine_reg(), value.machine_reg());
+    FpRegister swapped = AllocTempSimdReg();
+    builder_.Gen<x86_64::PshufdXRegXRegImm>(
+        swapped.machine_reg(), dn.machine_reg(), static_cast<int8_t>(0b10'11'00'01));
+    builder_.Gen<x86_64::PandXRegXReg>(dn.machine_reg(), swapped.machine_reg());
+    builder_.Gen<x86_64::PsllqXRegImm>(dn.machine_reg(), int8_t{63});
+  } else {
+    builder_.Gen<x86_64::PslldXRegImm>(dn.machine_reg(), int8_t{22});
+    builder_.Gen<x86_64::PcmpeqdXRegXReg>(dn.machine_reg(), value.machine_reg());
+    builder_.Gen<x86_64::PslldXRegImm>(dn.machine_reg(), int8_t{31});
+  }
+  builder_.Gen<x86_64::PandnXRegXReg>(dn.machine_reg(), value.machine_reg());
+  builder_.Gen<x86_64::MovdqaOpXReg>({.base = x86_64::kMachineRegRBP, .disp = off}, dn.machine_reg());
+  ir->AddEdge(fix_bb, cont_bb);
+  builder_.Gen<PseudoBranch>(cont_bb);
+  builder_.StartBasicBlock(cont_bb);
+}
+
+static int FpLanes(bool q, bool is_double) { return q ? (is_double ? 2 : 4) : (is_double ? 1 : 2); }
+
+void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
+  if (args.opcode == 0b001100) FpRoundNearestGuard();  // FRINTA
+  FpDataProc1Lowering(args);
+  if (args.opcode == 0b000011 && args.ftype <= 0b01) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FSQRT
+}
+
+
+void HeavyOptimizerFrontend::FpDataProc2(const Decoder::FpDataProc2Args& args) {
+  if (args.ftype > 0b01) return FpDataProc2Lowering(args);
+  if (args.opcode >= 0b0100 && args.opcode <= 0b0111) {  // FMAX, FMIN, FMAXNM, FMINNM
+    FpNaNGuardSources({args.rn, args.rm}, args.ftype == 0b01, 1);
+  }
+  FpDataProc2Lowering(args);
+  if (args.opcode == 0b0001) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FDIV
+}
+
+
+void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
+  using O = Decoder::AdvSimdThreeSameOpcode;
+  const O op = args.opcode;
+  const bool min_max = op == O::kFmaxV || op == O::kFminV || op == O::kFmaxnmV ||
+                       op == O::kFminnmV || op == O::kFmaxpV || op == O::kFminpV ||
+                       op == O::kFmaxnmpV || op == O::kFminnmpV;
+  if (args.is_fp16 || (!min_max && op != O::kFdivV)) return AdvSimdThreeSameLowering(args);
+  const bool is_double = args.size & 1;
+  if (min_max) FpNaNGuardSources({args.rn, args.rm}, is_double, FpLanes(args.q, is_double));
+  AdvSimdThreeSameLowering(args);
+  if (op == O::kFdivV) FpNaNGuardResult(args.rd, is_double);
+}
+
+void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
+  using O = Decoder::AdvSimdTwoRegMiscOpcode;
+  const bool across_min_max = args.opcode == O::kFmaxv || args.opcode == O::kFminv ||
+                             args.opcode == O::kFmaxnmv || args.opcode == O::kFminnmv;
+  if (across_min_max && !args.is_fp16) FpNaNGuardSources({args.rn}, /*is_double=*/false, 4);  // .4S
+  if (args.opcode == O::kFrintaV || args.opcode == O::kFcvtasV || args.opcode == O::kFcvtauV) {
+    FpRoundNearestGuard();
+  }
+  AdvSimdTwoRegMiscLowering(args);
+  if (args.opcode == O::kFsqrtV && !args.is_fp16) FpNaNGuardResult(args.rd, args.size & 1);
+}
+
+
+
+
+void HeavyOptimizerFrontend::AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
+  using O = Decoder::AdvSimdScalarPairwiseOpcode;
+  if (args.opcode == O::kAddp || args.opcode == O::kFaddpScalar || args.is_fp16) {
+    return AdvSimdScalarPairwiseLowering(args);
+  }
+  FpNaNGuardSources({args.rn}, args.size & 1, 2);
+  AdvSimdScalarPairwiseLowering(args);
+}
+
 
 }  // namespace berberis

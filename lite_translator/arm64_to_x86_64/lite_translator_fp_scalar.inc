@@ -374,7 +374,7 @@
       else as_.Xorl(tmp, tmp);
       as_.Bind(done);
       if (args.rd < 31) {
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }
@@ -456,7 +456,7 @@
     }
     as_.Bind(done);
     if (args.rd < 31) {
-      SetReg(args.rd, tmp);
+      SetRegNoRename(args.rd, tmp);
     }
   }
 
@@ -470,9 +470,9 @@
   // The ARM ARM specifies the single multiply-add is computed without
   // intermediate rounding (one rounding for the whole fused operation).
   // x86 FMA3 (VFMADD231SS/SD and friends) has the same semantic, so this is
-  // the only sound JIT lowering.  Hosts without FMA3 fall back to the
-  // interpreter (which uses libc fma() / fmaf() — also single-rounded),
-  // not to a MUL+ADD pair (which would double-round).
+  // the preferred JIT lowering. Without FMA3, call a fused helper for S
+  // while keeping the rest of the region translated. A MUL+ADD pair
+  // would double-round.
   //
   // Mapping to x86 FMA231 form (dest = src1*src2 ± dest, ± from mnemonic;
   // load Ra into the dest slot, Rn into src1, Rm into src2):
@@ -494,6 +494,10 @@
       return;
     }
     if (!host_platform::kHasFMA) {
+      if (ftype == 0b00) {
+        EmitFmaSingle(PackFmaSingleArgs(rd, rn, rm, ra, o0 != o1, o1));
+        return;
+      }
       success_ = false;
       return;
     }
@@ -676,7 +680,7 @@
         as_.Movq(tmp, {.base = Assembler::rbp, .disp = vreg_offset});
       }
       // Use SetReg to update the mapped register (not just ThreadState)
-      SetReg(args.rd, tmp);
+      SetRegNoRename(args.rd, tmp);
       return;
     }
 
@@ -704,7 +708,7 @@
       // Read upper 64 bits (offset + 8)
       as_.Movq(tmp, {.base = Assembler::rbp, .disp = vreg_offset + 8});
       // Use SetReg to update the mapped register (not just ThreadState)
-      SetReg(args.rd, tmp);
+      SetRegNoRename(args.rd, tmp);
       return;
     }
 
@@ -868,7 +872,7 @@
       if (args.rd < 31) {
         // sf=0: tmp's upper 32 bits are already zero (x86-64 writes to
         // 32-bit subregs auto-zero-extend), matching Wd-write semantics.
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }
@@ -1013,7 +1017,7 @@
       }
       as_.Bind(done);
       if (args.rd < 31) {
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }
@@ -1179,7 +1183,7 @@
         as_.Bind(done);
       }
       if (args.rd < 31) {
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }
@@ -1204,6 +1208,7 @@
     if (rmode == 0b00 && (opcode == 0b100 || opcode == 0b101) &&
         (args.ftype == 0b00 || args.ftype == 0b01)) {
       const bool is_unsigned = (opcode == 0b101);
+      FpRoundNearestGuard();
 
       SimdRegister xmm = AllocTempSimdReg();
       if (!success()) { return; }
@@ -1243,20 +1248,21 @@
       }
 
       // |x| < threshold: build copysign(0.5, x) in half_xmm, add to xmm.
-      // FP32 bits of copysign(0.5, x) = (bits(x) & 0x80000000) | 0x3F000000.
-      // FP64 high 32 bits = (high32(bits(x)) & 0x80000000) | 0x3FE00000;
-      // low 32 bits are 0.  Mirrors the FRINTA pattern at line ~5400.
+      // Adds copysign(pred(0.5), x): adding 0.5 itself would round 0.4999... up to 1.
+      // FP32 bits = (bits(x) & 0x80000000) | 0x3EFFFFFF.
+      // FP64 high 32 bits = (high32(bits(x)) & 0x80000000) | 0x3FDFFFFF;
+      // low 32 bits are all ones.  Mirrors the FRINTA pattern at line ~5400.
       if (args.ftype == 0b00) {
         as_.Movd(tmp, xmm);
         as_.Andl(tmp, static_cast<int32_t>(0x80000000));
-        as_.Orl(tmp, int32_t{0x3F000000});
+        as_.Orl(tmp, int32_t{0x3EFFFFFF});  // pred(0.5): 0.5 would round 0.49999997 up
         as_.Movd(half_xmm, tmp);
         as_.Addss(xmm, half_xmm);
       } else {
         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_off + 4});
         as_.Andl(tmp, static_cast<int32_t>(0x80000000));
-        as_.Orl(tmp, int32_t{0x3FE00000});
-        as_.Pxor(half_xmm, half_xmm);
+        as_.Orl(tmp, int32_t{0x3FDFFFFF});  // high32(pred(0.5d))
+        as_.Pcmpeqd(half_xmm, half_xmm);    // low32(pred(0.5d)) = ~0
         as_.Pinsrd(half_xmm, tmp, int8_t{1});
         as_.Addsd(xmm, half_xmm);
       }
@@ -1383,7 +1389,7 @@
         as_.Bind(done);
       }
       if (args.rd < 31) {
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }
@@ -1486,7 +1492,7 @@
         // Zero-extend low 32 of tmp into the full 64-bit guest register
         // (Wd write semantics).  Movl on x86-64 auto-zeros the upper 32.
         as_.Movl(tmp, tmp);
-        SetReg(args.rd, tmp);
+        SetRegNoRename(args.rd, tmp);
       }
       return;
     }

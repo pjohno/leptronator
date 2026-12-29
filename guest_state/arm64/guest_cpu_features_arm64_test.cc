@@ -20,7 +20,7 @@ namespace {
 TEST(GuestCpuFeaturesArm64, AdvertisedFeatureString) {
   // Changing this list requires instruction-level tests for every added
   // feature (see guest_cpu_features_arm64.h).
-  EXPECT_EQ(Arm64HwcapFeatureString(kGuestHwcap), "fp asimd aes pmull sha1 sha2 crc32 atomics");
+  EXPECT_EQ(Arm64HwcapFeatureString(kGuestHwcap), "fp asimd aes pmull sha1 sha2 crc32 atomics cpuid");
   EXPECT_EQ(kGuestHwcap2, 0u);
 }
 
@@ -29,8 +29,6 @@ TEST(GuestCpuFeaturesArm64, NotAdvertisedUntilImplemented) {
   // as Undefined (decoder/arm64_test/arm64_decoder_undefined_baseline.txt).
   EXPECT_EQ(kGuestHwcap & kHwcapFphp, 0u);
   EXPECT_EQ(kGuestHwcap & kHwcapAsimdhp, 0u);
-  // cpuid: ID_AA64*_EL1 MRS is not emulated (raises SIGILL).
-  EXPECT_EQ(kGuestHwcap & kHwcapCpuid, 0u);
   // Not yet verified instruction by instruction in every tier.
   EXPECT_EQ(kGuestHwcap & (kHwcapAsimdrdm | kHwcapLrcpc | kHwcapDcpop | kHwcapAsimddp |
                            kHwcapEvtstrm | kHwcapJscvt | kHwcapFcma | kHwcapSha3 | kHwcapSha512 |
@@ -45,6 +43,21 @@ TEST(GuestCpuFeaturesArm64, IdentityIsCortexA55AndConsistent) {
   EXPECT_EQ((kGuestMidr >> 4) & 0xfff, kGuestMidrPartNum);
   EXPECT_EQ(kGuestMidr & 0xf, kGuestMidrRevision);
   EXPECT_EQ(kGuestHwcap & ~kCortexA55Hwcap, 0u);
+}
+
+TEST(GuestCpuFeaturesArm64, IdRegistersDescribeTheModel) {
+  EXPECT_NE(kGuestHwcap & kHwcapCpuid, 0u);
+  EXPECT_EQ(kGuestIdAa64Isar0, 0x211120u);
+  EXPECT_EQ(kGuestIdAa64Pfr0, 0x11u);
+  // Each field follows its feature.
+  EXPECT_EQ(IdAa64Isar0FromHwcap(0), 0u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapAes), 0x10u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapAes | kHwcapPmull), 0x20u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapSha1), 0x100u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapSha2), 0x1000u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapCrc32), 0x10000u);
+  EXPECT_EQ(IdAa64Isar0FromHwcap(kHwcapAtomics), 0x200000u);
+  EXPECT_EQ(IdAa64Pfr0FromHwcap(0), 0xff0011u);
 }
 
 std::vector<std::string> CpuinfoValues(const std::string& text, const std::string& key) {

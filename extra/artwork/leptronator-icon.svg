@@ -1,0 +1,368 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="512"
+   height="512"
+   viewBox="0 0 256 256"
+   stroke-linecap="round"
+   stroke-linejoin="round"
+   version="1.1"
+   id="svg45"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <title
+     id="title1">Leptronator icon</title>
+  <defs
+     id="defs26">
+    <linearGradient
+       id="mint"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#a3ffb6"
+         id="stop1" />
+      <stop
+         offset="0.3333333333333333"
+         stop-color="#27f588"
+         id="stop2" />
+      <stop
+         offset="0.6666666666666666"
+         stop-color="#00ca74"
+         id="stop3" />
+      <stop
+         offset="1"
+         stop-color="#008452"
+         id="stop4" />
+    </linearGradient>
+    <linearGradient
+       id="metal"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#fff"
+         id="stop5" />
+      <stop
+         offset="0.3333333333333333"
+         stop-color="#dddcd8"
+         id="stop6" />
+      <stop
+         offset="0.6666666666666666"
+         stop-color="#8d8e98"
+         id="stop7" />
+      <stop
+         offset="1"
+         stop-color="#535765"
+         id="stop8" />
+    </linearGradient>
+    <linearGradient
+       id="ink"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#47506b"
+         id="stop9" />
+      <stop
+         offset="0.5"
+         stop-color="#161d33"
+         id="stop10" />
+      <stop
+         offset="1"
+         stop-color="#080d1a"
+         id="stop11" />
+    </linearGradient>
+    <linearGradient
+       id="beak"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#ffe249"
+         id="stop12" />
+      <stop
+         offset="0.5"
+         stop-color="#ffb603"
+         id="stop13" />
+      <stop
+         offset="1"
+         stop-color="#ed7500"
+         id="stop14" />
+    </linearGradient>
+    <linearGradient
+       id="cap"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#3b539b"
+         id="stop15" />
+      <stop
+         offset="0.5"
+         stop-color="#172d68"
+         id="stop16" />
+      <stop
+         offset="1"
+         stop-color="#071949"
+         id="stop17" />
+    </linearGradient>
+    <linearGradient
+       id="glass"
+       x2="65%"
+       y2="95%">
+      <stop
+         offset="0"
+         stop-color="#013726"
+         id="stop18" />
+      <stop
+         offset="0.5"
+         stop-color="#00281e"
+         id="stop19" />
+      <stop
+         offset="1"
+         stop-color="#010d11"
+         id="stop20" />
+    </linearGradient>
+    <radialGradient
+       id="bg"
+       r="75%">
+      <stop
+         stop-color="#132b61"
+         id="stop21" />
+      <stop
+         offset="1"
+         stop-color="#030923"
+         id="stop22" />
+    </radialGradient>
+    <radialGradient
+       id="laser">
+      <stop
+         stop-color="white"
+         id="stop23" />
+      <stop
+         offset=".53"
+         stop-color="#fff5bd"
+         id="stop24" />
+      <stop
+         offset=".6"
+         stop-color="#ff8500"
+         id="stop25" />
+      <stop
+         offset="1"
+         stop-color="#e10006"
+         id="stop26" />
+    </radialGradient>
+  </defs>
+  <g
+     transform="translate(128 128) scale(1.38)"
+     id="g45">
+    <g
+       id="Penguin-head"
+       transform="">
+      <path
+         d="M-55 -30 L-69 -53 Q-68 -60 -60 -59 L-44 -35Z"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2.4"
+         id="path26" />
+      <circle
+         cx="-66"
+         cy="-58"
+         r="8"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2.5"
+         id="circle26" />
+      <circle
+         cx="-68"
+         cy="-61"
+         r="3"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle27" />
+      <g
+         transform="scale(-1 1)"
+         id="g29">
+        <path
+           d="M-55 -30 L-69 -53 Q-68 -60 -60 -59 L-44 -35Z"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2.4"
+           id="path27" />
+        <circle
+           cx="-66"
+           cy="-58"
+           r="8"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2.5"
+           id="circle28" />
+        <circle
+           cx="-68"
+           cy="-61"
+           r="3"
+           fill="#fff"
+           stroke="#030618"
+           stroke-width="0"
+           id="circle29" />
+      </g>
+      <path
+         d="M-73 4 Q-77 -36 -19 -46 Q51 -63 73 -5 Q81 59 5 64 Q-69 69 -73 4Z"
+         fill="url(#ink)"
+         stroke="#030618"
+         stroke-width="3"
+         id="path29" />
+      <path
+         d="M-53 41 Q-68 27 -58 -6 L-3 5 Q39 -12 45 22 L39 29 L28 27 L39 53 Q-6 76 -53 41Z"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="2.5"
+         id="path30" />
+      <path
+         d="M-48 -3 L-6 9 Q-18 37 -39 22 Q-48 16 -48 -3Z"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="path31" />
+      <path
+         d="M-37 3 L-22 8 L-34 18 Q-39 16 -37 3Z"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="path32" />
+      <path
+         d="M-25 30 Q-9 16 0 23 L20 37 Q3 40 -8 49 Q-17 39 -31 38Z"
+         fill="url(#beak)"
+         stroke="#030618"
+         stroke-width="2.6"
+         id="path33" />
+      <circle
+         cx="-12"
+         cy="28"
+         r="1.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle33" />
+      <circle
+         cx="-3"
+         cy="28"
+         r="1.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle34" />
+      <circle
+         cx="30"
+         cy="5"
+         r="27"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="3"
+         id="circle35" />
+      <circle
+         cx="30"
+         cy="5"
+         r="22"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="2"
+         id="circle36" />
+      <circle
+         cx="30"
+         cy="5"
+         r="17"
+         fill="url(#laser)"
+         stroke="#8c1e04"
+         stroke-width="2"
+         id="circle37" />
+      <circle
+         cx="29"
+         cy="4"
+         r="8"
+         fill="#fff"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle38" />
+      <path
+         d="M-74 26 Q-88 -4 -62 -36 Q-35 -70 17 -56 Q46 -51 60 -30 Q32 -43 -4 1 Q-20 -1 -53 -16 Q-66 -20 -74 26Z"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="3"
+         id="path38" />
+      <path
+         d="M-33 -25 Q-29 -50 -13 -59 M-33 -25 L-9 -24 Q6 -49 34 -48"
+         fill="none"
+         stroke="#030618"
+         stroke-width="2"
+         id="path39" />
+      <circle
+         cx="-24"
+         cy="-32"
+         r="2.5"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="1.5"
+         id="circle39" />
+      <path
+         d="M-62 -31 Q-46 -53 -18 -56 M-56 -26 l5 -5"
+         fill="none"
+         stroke="#fff"
+         stroke-width="4"
+         id="path40" />
+      <path
+         d="M-5 -2 Q11 -36 47 -37 Q75 -34 76 15 L61 25 Q63 -9 45 -17 Q29 -20 4 8Z"
+         fill="url(#metal)"
+         stroke="#030618"
+         stroke-width="2.6"
+         id="path41" />
+      <path
+         d="M47 -36 L44 -17 M68 -20 L56 -11"
+         fill="none"
+         stroke="#030618"
+         stroke-width="2"
+         id="path42" />
+      <circle
+         cx="35"
+         cy="-27"
+         r="3"
+         fill="url(#ink)"
+         stroke="#030618"
+         stroke-width="1"
+         id="circle42" />
+      <circle
+         cx="64"
+         cy="-7"
+         r="2.6"
+         fill="#030618"
+         stroke="#030618"
+         stroke-width="0"
+         id="circle43" />
+      <rect
+         x="67"
+         y="8"
+         width="7"
+         height="23"
+         rx="4"
+         fill="url(#mint)"
+         stroke="#030618"
+         stroke-width="2"
+         id="rect43" />
+      <g
+         transform="scale(-1 1)"
+         id="g44">
+        <rect
+           x="67"
+           y="8"
+           width="7"
+           height="23"
+           rx="4"
+           fill="url(#mint)"
+           stroke="#030618"
+           stroke-width="2"
+           id="rect44" />
+      </g>
+    </g>
+  </g>
+</svg>

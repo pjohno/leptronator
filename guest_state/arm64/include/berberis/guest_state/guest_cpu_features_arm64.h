@@ -11,6 +11,8 @@
 //     time from FormatArm64Cpuinfo below)
 //   - MRS of MIDR_EL1, CTR_EL0, DCZID_EL0 and CNTFRQ_EL0 in the interpreter
 //     and the lite JIT
+//   - MRS of the ID_AA64*_EL1 registers in the interpreter (no JIT tier lowers
+//     them), as Linux emulates it for user space
 //
 // Rules:
 //   - Advertise a feature only when every instruction it covers is decoded,
@@ -19,9 +21,8 @@
 //     interpreter's advertised-feature tests).
 //   - The advertised set must be a subset of what the named CPU (MIDR)
 //     really implements, so the identity stays internally consistent.
-//   - HWCAP_CPUID is advertised only once the ID_AA64*_EL1 registers are
-//     emulated; until then reading them raises SIGILL, as on a kernel
-//     without CPUID emulation.
+//   - The ID registers show exactly the features in kGuestHwcap. A feature
+//     added there needs its ID register field below (checked at compile time).
 
 #ifndef BERBERIS_GUEST_STATE_GUEST_CPU_FEATURES_ARM64_H_
 #define BERBERIS_GUEST_STATE_GUEST_CPU_FEATURES_ARM64_H_
@@ -83,7 +84,8 @@ inline constexpr uint64_t kAtHwcap2 = 26;
 // What the guest is told. Conservative: only features whose whole
 // instruction set is implemented and tested in every tier.
 inline constexpr uint64_t kGuestHwcap = kHwcapFp | kHwcapAsimd | kHwcapAes | kHwcapPmull |
-                                        kHwcapSha1 | kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics;
+                                        kHwcapSha1 | kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics |
+                                        kHwcapCpuid;
 inline constexpr uint64_t kGuestHwcap2 = 0;
 
 // Identity: Arm Cortex-A55 r1p0 (ARMv8.2-A). Its real feature set (below) is
@@ -106,8 +108,40 @@ inline constexpr uint64_t kCortexA55Hwcap =
     kHwcapLrcpc | kHwcapDcpop | kHwcapAsimddp;
 static_assert((kGuestHwcap & ~kCortexA55Hwcap) == 0,
               "advertised features must be a subset of the identified CPU's features");
-static_assert((kGuestHwcap & kHwcapCpuid) == 0,
-              "HWCAP_CPUID requires ID_AA64*_EL1 emulation, which is not implemented");
+
+// ID registers as Linux shows them to user space (Documentation/arch/arm64/
+// cpu-feature-registers.rst), derived from a HWCAP mask.
+// ID_AA64ISAR0_EL1: AES [7:4] (2 = with PMULL), SHA1 [11:8], SHA2 [15:12],
+// CRC32 [19:16], Atomic [23:20] (2 = LSE).
+constexpr uint64_t IdAa64Isar0FromHwcap(uint64_t hwcap) {
+  uint64_t value = 0;
+  if (hwcap & kHwcapPmull) {
+    value |= 2ULL << 4;
+  } else if (hwcap & kHwcapAes) {
+    value |= 1ULL << 4;
+  }
+  if (hwcap & kHwcapSha1) value |= 1ULL << 8;
+  if (hwcap & kHwcapSha2) value |= 1ULL << 12;
+  if (hwcap & kHwcapCrc32) value |= 1ULL << 16;
+  if (hwcap & kHwcapAtomics) value |= 2ULL << 20;
+  return value;
+}
+// ID_AA64PFR0_EL1: EL0 [3:0] and EL1 [7:4] AArch64 only; FP [19:16] and
+// AdvSIMD [23:20] read 0 (implemented, no FP16) or 0xf (not implemented).
+constexpr uint64_t IdAa64Pfr0FromHwcap(uint64_t hwcap) {
+  uint64_t value = 0x11;
+  if (!(hwcap & kHwcapFp)) value |= 0xfULL << 16;
+  if (!(hwcap & kHwcapAsimd)) value |= 0xfULL << 20;
+  return value;
+}
+inline constexpr uint64_t kGuestIdAa64Isar0 = IdAa64Isar0FromHwcap(kGuestHwcap);
+inline constexpr uint64_t kGuestIdAa64Pfr0 = IdAa64Pfr0FromHwcap(kGuestHwcap);
+inline constexpr uint64_t kGuestMpidr = 1ULL << 31;  // what Linux returns to user space
+inline constexpr uint64_t kGuestRevidr = 0;
+static_assert((kGuestHwcap & ~(kHwcapFp | kHwcapAsimd | kHwcapAes | kHwcapPmull | kHwcapSha1 |
+                               kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics | kHwcapCpuid)) == 0 &&
+                  kGuestHwcap2 == 0,
+              "add the ID register fields of newly advertised features");
 
 // Other guest-visible system registers (values unchanged from Digitalis).
 // CTR_EL0: IminLine=4, DminLine=4 (64-byte lines), L1Ip=PIPT, ERG=4, CWG=4.

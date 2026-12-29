@@ -5,11 +5,13 @@
 
 #include "gtest/gtest.h"
 
+#include <ucontext.h>
 #include <csignal>
 #include <cstdint>
-#include <ucontext.h>
+#include <cstring>
 
 #include "berberis/assembler/machine_code.h"
+#include "berberis/base/mmap.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/lite_translator/lite_translate_region.h"
@@ -118,6 +120,51 @@ TEST_F(Arm64LiteRecoveryTest, FaultingLoadsExitWithModifiedRegistersFlushed) {
   EXPECT_GT(first_recovery_rip, second_fault_rip);
 }
 
+TEST_F(Arm64LiteRecoveryTest, RenamedAddressDerivedFromTaggedStackPointer) {
+  alignas(16) uint64_t words[] = {123, 456};
+  static const uint32_t code[] = {
+      0x9100001f,  // mov sp, x0
+      0xf94003e2,  // ldr x2, [sp]
+      0x910023e1,  // add x1, sp, #8
+      0xf9400023,  // ldr x3, [x1]
+  };
+  state_.cpu.x[0] = ToGuestAddr(words) | (0xabULL << 56);
+  RunUntil(Translate(code), ToGuestAddr(code) + sizeof(code));
+  ASSERT_EQ(g_recovery_rip, 0u);
+  EXPECT_EQ(state_.cpu.sp, state_.cpu.x[0]);
+  EXPECT_EQ(state_.cpu.x[1], state_.cpu.x[0] + 8);
+  EXPECT_EQ(state_.cpu.x[2], 123u);
+  EXPECT_EQ(state_.cpu.x[3], 456u);
+}
+
+TEST_F(Arm64LiteRecoveryTest, FaultingExclusivePairPreservesRenamedState) {
+  static const uint32_t code[] = {
+      0xd2800164,  // mov x4, #11
+      0xd28002c5,  // mov x5, #22
+      0xc87f0801,  // ldxp x1, x2, [x0]
+  };
+  HostCode host_code = Translate(code);
+  state_.cpu.x[0] = kFaultingAddr;
+  state_.cpu.x[1] = 101;
+  state_.cpu.x[2] = 102;
+  RunUntil(host_code, ToGuestAddr(&code[2]));
+  ASSERT_NE(g_recovery_rip, 0u);
+  EXPECT_EQ(state_.cpu.x[1], 101u);
+  EXPECT_EQ(state_.cpu.x[2], 102u);
+  EXPECT_EQ(state_.cpu.x[4], 11u);
+  EXPECT_EQ(state_.cpu.x[5], 22u);
+}
+
+TEST_F(Arm64LiteRecoveryTest, FaultBeforeSecondWriteUsesEarlierRegisterHome) {
+  static const uint32_t code[] = {kAddX1X1Imm1, kLdrX2X0, kAddX1X1Imm1};
+  HostCode host_code = Translate(code);
+  state_.cpu.x[0] = kFaultingAddr;
+  state_.cpu.x[1] = 41;
+  RunUntil(host_code, ToGuestAddr(&code[1]));
+  ASSERT_NE(g_recovery_rip, 0u);
+  EXPECT_EQ(state_.cpu.x[1], 42u);
+}
+
 TEST_F(Arm64LiteRecoveryTest, FaultingStoreExitsWithModifiedRegistersFlushed) {
   static const uint32_t code[] = {kAddX1X1Imm1, kStrX2X3};
   HostCode host_code = Translate(code);
@@ -130,6 +177,50 @@ TEST_F(Arm64LiteRecoveryTest, FaultingStoreExitsWithModifiedRegistersFlushed) {
   EXPECT_GT(g_recovery_rip, g_fault_rip);
   EXPECT_EQ(state_.cpu.x[1], 42u);
   EXPECT_EQ(state_.cpu.x[2], 2u);
+}
+
+TEST_F(Arm64LiteRecoveryTest, TaggedPairFaultsAtEitherAccessBeforeWriteback) {
+  ScopedMmap pages(2 * kPageSize);
+  auto* guard = static_cast<uint8_t*>(pages.data()) + kPageSize;
+  MprotectOrDie(guard, kPageSize, PROT_NONE);
+  const uint64_t tagged_guard = ToGuestAddr(guard) | 0xab00'0000'0000'0000ULL;
+  static constexpr uint32_t kLdpPost = 0xa8c10c02;  // ldp x2, x3, [x0], #16
+  static constexpr uint32_t kStpPost = 0xa8810c02;  // stp x2, x3, [x0], #16
+  static constexpr uint32_t pairs[][2] = {{kAddX1X1Imm1, kLdpPost}, {kAddX1X1Imm1, kStpPost}};
+  for (const auto& code : pairs) {
+    SCOPED_TRACE(code[1]);
+    HostCode host_code = Translate(code);
+    state_.cpu.x[0] = tagged_guard;
+    state_.cpu.x[1] = 41;
+    state_.cpu.x[2] = 2;
+    state_.cpu.x[3] = 3;
+    RunUntil(host_code, ToGuestAddr(&code[1]));
+    ASSERT_NE(g_recovery_rip, 0u);
+    const uintptr_t first_fault = g_fault_rip;
+    EXPECT_EQ(state_.cpu.x[0], tagged_guard);
+    EXPECT_EQ(state_.cpu.x[1], 42u);
+    EXPECT_EQ(state_.cpu.x[2], 2u);
+    EXPECT_EQ(state_.cpu.x[3], 3u);
+
+    // Only the second access faults. The first store stands, but neither
+    // load destination nor the post-index update may have been committed.
+    uint64_t cell = 99;
+    std::memcpy(guard - sizeof(cell), &cell, sizeof(cell));
+    state_.cpu.x[0] = tagged_guard - sizeof(cell);
+    RunUntil(host_code, ToGuestAddr(&code[1]));
+    ASSERT_NE(g_recovery_rip, 0u);
+    EXPECT_EQ(state_.cpu.x[0], tagged_guard - sizeof(cell));
+    EXPECT_EQ(state_.cpu.x[1], 43u);
+    EXPECT_EQ(state_.cpu.x[2], 2u);
+    EXPECT_EQ(state_.cpu.x[3], 3u);
+    std::memcpy(&cell, guard - sizeof(cell), sizeof(cell));
+    EXPECT_EQ(cell, code[1] == kStpPost ? 2u : 99u);
+
+    // The two fault sites are adjacent: one MOV r64, [base] or its reverse
+    // (REX, opcode, ModRM, optional SIB or disp8), no second TBI sequence.
+    EXPECT_GT(g_fault_rip, first_fault);
+    EXPECT_LE(g_fault_rip - first_fault, 4u);
+  }
 }
 
 }  // namespace

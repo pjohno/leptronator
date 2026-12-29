@@ -9,6 +9,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 #include <xmmintrin.h>
 
 #include "gtest/gtest.h"
@@ -169,6 +170,143 @@ void Frint(ThreadState& state, Run run) {
       }
     }
   }
+}
+
+// FRINTA and FCVTAS/FCVTAU round ties away from zero whatever FPCR.RMode says.
+// `run` returns false when its tier declines the instruction; the interpreter
+// then runs it, as in the real runtime.
+template <typename Run>
+void TiesAway(ThreadState& state, Run run) {
+  ScopedFpcr fpcr(state);
+  auto execute = [&](const uint32_t& insn) {
+    state.cpu.v[0] = ~__uint128_t{0};
+    state.cpu.x[0] = ~uint64_t{0};
+    if (run(insn, false)) return;
+    state.cpu.insn_addr = ToGuestAddr(&insn);
+    InterpretInsn(&state);
+  };
+  auto check = [&]<typename T, typename S>(T input, T rounded) {
+    const bool d = sizeof(T) == 8;
+    const uint32_t type = d ? 1u << 22 : 0;
+    const S as_signed = static_cast<S>(rounded);
+    const S as_unsigned = rounded > 0 ? as_signed : 0;
+    SetLanes(state, 1, input);
+    execute(0x1e264020 | type);  // FRINTA (scalar)
+    ExpectLanes(state, rounded, 1);
+    execute(0x6e218820 | type);  // FRINTA .4S / .2D
+    ExpectLanes(state, rounded, d ? 2 : 4);
+    for (bool is_unsigned : {false, true}) {
+      const S expected = is_unsigned ? as_unsigned : as_signed;
+      const uint32_t u = is_unsigned ? 1u << 29 : 0;
+      // FCVTAS/FCVTAU W0,S1 or X0,D1
+      execute(0x1e240020 | type | (d ? 1u << 31 : 0) | (is_unsigned ? 1u << 16 : 0));
+      EXPECT_EQ(static_cast<S>(state.cpu.x[0]), expected);
+      execute(0x5e21c820 | type | u);  // scalar SIMD
+      ExpectLanes(state, expected, 1);
+      execute(0x4e21c820 | type | u);  // .4S / .2D
+      ExpectLanes(state, expected, d ? 2 : 4);
+      if (!d) {
+        execute(0x0e21c820 | u);  // .2S
+        ExpectLanes(state, expected, 2);
+      }
+    }
+  };
+  struct Case { double input, rounded; };
+  const Case cases[] = {{0.0, 0}, {0.25, 0}, {0.5, 1}, {0.75, 1}, {1.0, 1}, {1.25, 1},
+                        {1.5, 2}, {2.5, 3}, {2.75, 3}, {4194303.5, 4194304}, {8388609, 8388609}};
+  for (unsigned mode = 0; mode < 4; ++mode) {
+    fpcr.Set(mode);
+    for (double sign : {1.0, -1.0}) {
+      for (const auto& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "mode=" << mode << " input=" << sign * c.input);
+        check.template operator()<double, int64_t>(sign * c.input, sign * c.rounded);
+        check.template operator()<float, int32_t>(static_cast<float>(sign * c.input),
+                                                  static_cast<float>(sign * c.rounded));
+      }
+      SCOPED_TRACE(::testing::Message() << "mode=" << mode << " largest value below 0.5, sign "
+                                        << sign);
+      check.template operator()<double, int64_t>(sign * 0x1.fffffffffffffp-2, sign * 0.0);
+      check.template operator()<float, int32_t>(static_cast<float>(sign) * 0x1.fffffep-2f,
+                                                static_cast<float>(sign) * 0.0f);
+    }
+    // FP16: 0.5 -> 1, -2.5 -> -3, 0x37ff (largest below 0.5) -> 0.
+    const uint16_t halves[][2] = {{0x3800, 0x3c00}, {0xc100, 0xc200}, {0x37ff, 0}, {0xb7ff, 0x8000}};
+    for (const auto& h : halves) {
+      SCOPED_TRACE(::testing::Message() << "mode=" << mode << " half=" << std::hex << h[0]);
+      SetLanes(state, 1, h[0]);
+      execute(0x1ee64020);  // FRINTA H0,H1
+      ExpectLanes(state, h[1], 1);
+      execute(0x6e798820);  // FRINTA V0.8H,V1.8H
+      ExpectLanes(state, h[1], 8);
+    }
+  }
+}
+
+// FRECPE/FRSQRTE through `run` (a JIT tier, including its interpreter exit)
+// against the interpreter: result bits and FPSR. The estimate depends on the
+// exponent and the top 8 fraction bits separately, so sweep each in full.
+template <typename Run>
+void EstimatesMatchInterpreter(ThreadState& state, Run run) {
+  auto sweep = [&]<typename U>(int fraction_bits, U max_exponent, uint32_t type) {
+    std::vector<U> inputs;
+    auto add = [&](U exponent, U top8, U low) {
+      const U bits = exponent << fraction_bits | top8 << (fraction_bits - 8) | low;
+      inputs.push_back(bits);
+      inputs.push_back(bits | U{1} << (sizeof(U) * 8 - 1));
+    };
+    const U bias = max_exponent / 2;
+    const U low_mask = (U{1} << (fraction_bits - 8)) - 1;
+    for (U exponent : {U{1}, bias, bias + 1, max_exponent - 3, max_exponent - 2}) {
+      for (U top8 = 0; top8 < 256; ++top8) add(exponent, top8, top8 & 1 ? low_mask : U{0});
+    }
+    // Includes zero, subnormals, infinities, quiet and signalling NaNs.
+    for (U exponent = 0; exponent <= max_exponent; ++exponent) {
+      // Doubles: sample the middle exponents, of both parities.
+      if (sizeof(U) == 8 && exponent > 4 && exponent < max_exponent - 4 && exponent % 17) continue;
+      for (U top8 : {U{0}, U{1}, U{0x3f}, U{0x40}, U{0x80}, U{0xff}}) {
+        add(exponent, top8, U{0});
+        add(exponent, top8, low_mask);
+      }
+    }
+    constexpr size_t kLanes = 16 / sizeof(U);
+    struct Form { uint32_t insn; size_t lanes; };
+    const Form forms[] = {{0x5ea1d820 | type, 1}, {0x4ea1d820 | type, kLanes}, {0x0ea1d820, 2}};
+    for (const Form& form : forms) {
+      if (type != 0 && form.insn == 0x0ea1d820) continue;  // .2S only
+      for (uint32_t u : {0u, 1u << 29}) {                  // FRECPE, FRSQRTE
+        const uint32_t insn = form.insn | u;
+        for (size_t i = 0; i + form.lanes <= inputs.size(); i += form.lanes) {
+          __uint128_t source = ~__uint128_t{0};  // unread lanes hold NaNs
+          memcpy(&source, &inputs[i], form.lanes * sizeof(U));
+          auto execute = [&](bool jit) {
+            state.cpu.v[0] = ~__uint128_t{0};
+            state.cpu.v[1] = source;
+            state.cpu.emulated_fpsr = 0;
+            _mm_setcsr(0x1f80);
+            if (jit) return run(insn, false);
+            state.cpu.insn_addr = ToGuestAddr(&insn);
+            InterpretInsn(&state);
+            return true;
+          };
+          ASSERT_TRUE(execute(false));
+          const __uint128_t expected = state.cpu.v[0];
+          const uint32_t expected_fpsr = state.cpu.emulated_fpsr;
+          ASSERT_TRUE(execute(true)) << std::hex << insn;
+          ASSERT_TRUE(state.cpu.v[0] == expected)
+              << std::hex << insn << " input " << inputs[i] << ": "
+              << static_cast<uint64_t>(state.cpu.v[0] >> 64) << ":"
+              << static_cast<uint64_t>(state.cpu.v[0]) << ", expected "
+              << static_cast<uint64_t>(expected >> 64) << ":" << static_cast<uint64_t>(expected);
+          ASSERT_EQ(state.cpu.emulated_fpsr, expected_fpsr)
+              << std::hex << insn << " input " << inputs[i];
+        }
+      }
+    }
+  };
+  const unsigned saved = _mm_getcsr();
+  sweep.template operator()<uint32_t>(23, 0xff, 0);
+  sweep.template operator()<uint64_t>(52, 0x7ff, 1u << 22);
+  _mm_setcsr(saved);
 }
 
 template <typename Run>
