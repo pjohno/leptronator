@@ -2,8 +2,8 @@
 
 Leptronator is the ARM64-to-x86_64 Android translator: Digitalis
 (`android16`), which is AOSP Berberis plus an ARM64 frontend, adapted to
-build in an Android 14 tree. Read README.md, leptronator/docs/BUILDING.md
-and leptronator/docs/PROVENANCE.md first.
+build in an Android 14 tree. Read README.md, then BUILDING.md, DESIGN.md,
+COMPATIBILITY.md and PROVENANCE.md in leptronator/docs/ first.
 
 ## Engineering principles (source first)
 

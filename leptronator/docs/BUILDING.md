@@ -172,7 +172,7 @@ real kernel to a guest, or the app process environment.
 
 ## Known limitations
 
-See [README.md](../../README.md#current-limitations): no camera2 NDK proxy for
+See [COMPATIBILITY.md](COMPATIBILITY.md#current-limitations): no camera2 NDK proxy for
 API 34, no NNAPI proxy where the image lacks `libneuralnetworks.so`, Vulkan
 capped at 1.3 in the guest, a conservative CPU feature set, and testing so
 far limited to the apps and fixtures listed there.
